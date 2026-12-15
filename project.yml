@@ -1,0 +1,64 @@
+name: DriveCam
+options:
+  bundleIdPrefix: com.thanhduong
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "16.0"
+
+packages:
+  MobileVLCKit:
+    url: https://github.com/showbie/MobileVLCKit-SPM.git
+    from: 3.7.3
+
+targets:
+  DriveCam:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: Sources
+      - path: Assets.xcassets
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: DriveCam
+        UILaunchScreen: {}
+        LSSupportsOpeningDocumentsInPlace: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIBackgroundModes:
+          - audio
+        NSPhotoLibraryAddUsageDescription: "DriveCam cần quyền lưu đoạn video camera từ Google Drive vào thư viện Ảnh."
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: true
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLName: com.thanhduong.drivecam.oauth
+            CFBundleURLSchemes:
+              - drivecam-oauth
+              - com.googleusercontent.apps.1000462455850-e6evsovtcoq909e4mnl66dopj2jpcnhu
+    dependencies:
+      - package: MobileVLCKit
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.thanhduong.drivecam
+        MARKETING_VERSION: "1.1.0"
+        CURRENT_PROJECT_VERSION: "2"
+        SWIFT_VERSION: "5.9"
+        ARCHS: arm64
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        DEBUG_INFORMATION_FORMAT: dwarf
+        GCC_GENERATE_DEBUGGING_SYMBOLS: NO
+        DEAD_CODE_STRIPPING: YES
+        STRIP_INSTALLED_PRODUCT: YES
+        COMPILER_INDEX_STORE_ENABLE: NO
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lc++"
+          - "-lbz2"
+          - "-liconv"
