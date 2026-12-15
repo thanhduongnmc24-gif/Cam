@@ -58,8 +58,10 @@ struct DriveConfig: Codable, Equatable {
     var retentionDays: Int = 0
     var lastRetentionCleanupEpoch: Double = 0
 
-    // Home Assistant Live View (4G via https://ha-duongnt.io.vn)
+    // Home Assistant Live View (4G via https://ha-duongnt.io.vn & NEC panel https://camera.ha-duongnt.io.vn)
     var haBaseURL: String = "https://ha-duongnt.io.vn"
+    var necCameraBaseURL: String = "https://camera.ha-duongnt.io.vn"
+    var necCamOrder: [String] = []
     var lastLiveCameraId: String = ""
     var isLiveMultiCamMode: Bool = false
     var liveMultiCamIds: [String] = []
@@ -81,6 +83,8 @@ struct DriveConfig: Codable, Equatable {
         retentionDays = (try? c.decodeIfPresent(Int.self, forKey: .retentionDays)) ?? 0
         lastRetentionCleanupEpoch = (try? c.decodeIfPresent(Double.self, forKey: .lastRetentionCleanupEpoch)) ?? 0
         haBaseURL = (try? c.decodeIfPresent(String.self, forKey: .haBaseURL)) ?? "https://ha-duongnt.io.vn"
+        necCameraBaseURL = (try? c.decodeIfPresent(String.self, forKey: .necCameraBaseURL)) ?? "https://camera.ha-duongnt.io.vn"
+        necCamOrder = (try? c.decodeIfPresent([String].self, forKey: .necCamOrder)) ?? []
         lastLiveCameraId = (try? c.decodeIfPresent(String.self, forKey: .lastLiveCameraId)) ?? ""
         isLiveMultiCamMode = (try? c.decodeIfPresent(Bool.self, forKey: .isLiveMultiCamMode)) ?? false
         liveMultiCamIds = (try? c.decodeIfPresent([String].self, forKey: .liveMultiCamIds)) ?? []

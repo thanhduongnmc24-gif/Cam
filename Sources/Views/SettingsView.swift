@@ -28,7 +28,18 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Xem trực tiếp qua 4G (Home Assistant)") {
+                Section("Xem trực tiếp qua 4G (Bảng Camera NEC)") {
+                    TextField("Địa chỉ bảng Camera NEC", text: $driveService.config.necCameraBaseURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+
+                    Text("Mặc định dùng https://camera.ha-duongnt.io.vn — giống y hệt bảng camera NEC trên điện thoại, xem trực tiếp ngay qua 4G & Wi-Fi.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Section("Home Assistant API (Tùy chọn)") {
                     TextField("Địa chỉ Home Assistant", text: $driveService.config.haBaseURL)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()

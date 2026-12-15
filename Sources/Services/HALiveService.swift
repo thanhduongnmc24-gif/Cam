@@ -120,9 +120,23 @@ final class HALiveService: ObservableObject {
             found.append(HACameraEntity(id: entityId, friendlyName: displayName, state: state))
         }
 
-        found.sort { $0.friendlyName.localizedStandardCompare($1.friendlyName) == .orderedAscending }
-        cameras = found
-        return found
+        // Deduplicate cameras sharing the same friendly name (prefer available/active entities)
+        var dedupedByName: [String: HACameraEntity] = [:]
+        for cam in found {
+            let key = cam.friendlyName.lowercased()
+            if let existing = dedupedByName[key] {
+                if existing.isUnavailable && !cam.isUnavailable {
+                    dedupedByName[key] = cam
+                }
+            } else {
+                dedupedByName[key] = cam
+            }
+        }
+        let cleaned = Array(dedupedByName.values).sorted {
+            $0.friendlyName.localizedStandardCompare($1.friendlyName) == .orderedAscending
+        }
+        cameras = cleaned
+        return cleaned
     }
 
     // MARK: - Request Signed HLS Stream URL via HA WebSocket API
