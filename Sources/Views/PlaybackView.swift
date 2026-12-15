@@ -199,7 +199,10 @@ struct PlaybackView: View {
             Menu {
                 ForEach(engine.availableMonths, id: \.self) { ym in
                     Button {
-                        Task { await engine.selectMonth(ym) }
+                        Task {
+                            await engine.selectMonth(ym)
+                            if driveService.config.isMultiCamMode { engine.stopPlayback() }
+                        }
                     } label: {
                         HStack {
                             Text(DriveFileItem.displayMonthTitle(for: ym))
@@ -233,7 +236,10 @@ struct PlaybackView: View {
             Menu {
                 ForEach(engine.daysInSelectedMonth) { day in
                     Button {
-                        Task { await engine.selectDay(day) }
+                        Task {
+                            await engine.selectDay(day)
+                            if driveService.config.isMultiCamMode { engine.stopPlayback() }
+                        }
                     } label: {
                         HStack {
                             Text(day.name)

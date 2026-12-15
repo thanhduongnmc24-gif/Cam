@@ -19,11 +19,14 @@ final class MultiCamTilePlayer: ObservableObject {
 
     private var statusObservation: NSKeyValueObservation?
     private var endObserver: NSObjectProtocol?
+    private var timeObserver: Any?
     private var hourClips: [DriveClip] = []
     private var currentIndex: Int = 0
     private var loadGeneration: UInt64 = 0
     private var driveService: GoogleDriveService?
     private var loadedKey: String = ""
+    private var pendingSeekOffset: Double = 0
+    @Published var displayClock: String = ""
 
     init() {
         avPlayer.automaticallyWaitsToMinimizeStalling = true
@@ -44,31 +47,36 @@ final class MultiCamTilePlayer: ObservableObject {
             return
         }
 
-        let hourKey = "\(camera.id)|\(dayName)|\(hour)"
-        // If we already loaded this hour's clip list, just jump directly to targetMinute!
-        if hourKey == loadedKey, !hourClips.isEmpty {
-            await playForMinute(targetMinute)
-            return
-        }
-
+        // Always bump generation & stop previous playback/download immediately so stale tasks can never overwrite!
         loadGeneration &+= 1
         let gen = loadGeneration
         stopInternal()
         isLoading = true
         statusText = String(format: "Đang nạp %02d:%02d...", hour, targetMinute)
 
+        let hourKey = "\(camera.id)|\(dayName)|\(hour)"
+        // If we already loaded this hour's clip list, jump directly to targetMinute with the new generation!
+        if hourKey == loadedKey, !hourClips.isEmpty {
+            await playForMinute(targetMinute, generation: gen)
+            return
+        }
+
         do {
             let days = try await service.listDayFolders(cameraFolderId: camera.id)
-            guard gen == loadGeneration else { return }
+            guard !Task.isCancelled, gen == loadGeneration else { return }
             guard let matchedDay = days.first(where: { $0.name == dayName }) else {
                 isLoading = false
+                currentClip = nil
+                displayClock = ""
                 statusText = "Không có ngày \(dayName)"
                 return
             }
             let hours = try await service.listChildren(parentId: matchedDay.id, foldersOnly: true)
-            guard gen == loadGeneration else { return }
+            guard !Task.isCancelled, gen == loadGeneration else { return }
             guard let matchedHour = hours.first(where: { DriveClip.parseHourFolder($0.name) == hour }) else {
                 isLoading = false
+                currentClip = nil
+                displayClock = ""
                 statusText = String(format: "Không có giờ %02dh", hour)
                 return
             }
@@ -78,9 +86,11 @@ final class MultiCamTilePlayer: ObservableObject {
                 hour: hour,
                 hourFolder: matchedHour
             )
-            guard gen == loadGeneration else { return }
+            guard !Task.isCancelled, gen == loadGeneration else { return }
             guard !clips.isEmpty else {
                 isLoading = false
+                currentClip = nil
+                displayClock = ""
                 statusText = "Trống"
                 return
             }
@@ -88,17 +98,17 @@ final class MultiCamTilePlayer: ObservableObject {
             loadedKey = hourKey
             await playForMinute(targetMinute, generation: gen)
         } catch {
-            guard gen == loadGeneration else { return }
+            guard !Task.isCancelled, gen == loadGeneration else { return }
             isLoading = false
             statusText = "Lỗi tải"
         }
     }
 
-    private func playForMinute(_ targetMinute: Int, generation: UInt64? = nil) async {
-        guard !hourClips.isEmpty else { return }
+    private func playForMinute(_ targetMinute: Int, generation: UInt64) async {
+        guard !Task.isCancelled, generation == loadGeneration, !hourClips.isEmpty else { return }
         let targetSecInHour = Double(targetMinute * 60)
         // Find clip that contains targetMinute, or closest clip in this hour
-        var chosenIdx = hourClips.count - 1
+        var chosenIdx = 0
         var seekOffset: Double = 0
 
         if let exactIdx = hourClips.firstIndex(where: { clip in
@@ -124,45 +134,57 @@ final class MultiCamTilePlayer: ObservableObject {
     func playIndex(_ idx: Int, seekOffset: Double = 0, generation: UInt64? = nil) async {
         guard let service = driveService, idx >= 0, idx < hourClips.count else { return }
         let gen = generation ?? loadGeneration
+        guard !Task.isCancelled, gen == loadGeneration else { return }
         currentIndex = idx
         let clip = hourClips[idx]
         currentClip = clip
+        updateDisplayClock(clip: clip, offsetSeconds: seekOffset)
         isLoading = true
-        statusText = clip.startClockLabel
+        statusText = displayClock
 
         do {
             let mode = service.config.playerMode
             let localURL: URL
             if let cached = await DriveClipCache.shared.localFileURL(for: clip.id) {
-                guard gen == loadGeneration else { return }
+                guard !Task.isCancelled, gen == loadGeneration else { return }
                 localURL = cached
             } else {
                 let (remoteURL, headers) = try await service.mediaRequest(for: clip)
-                guard gen == loadGeneration else { return }
+                guard !Task.isCancelled, gen == loadGeneration else { return }
                 if let downloaded = await DriveClipCache.shared.preload(
                     clipId: clip.id,
                     remoteURL: remoteURL,
                     headers: headers,
                     maxCacheMB: service.config.maxCacheMB
                 ) {
-                    guard gen == loadGeneration else { return }
+                    guard !Task.isCancelled, gen == loadGeneration else { return }
                     localURL = downloaded
                 } else {
-                    guard gen == loadGeneration else { return }
+                    guard !Task.isCancelled, gen == loadGeneration else { return }
                     startPlayer(url: remoteURL, headers: headers, useVLC: mode == .vlc, seekOffset: seekOffset)
                     return
                 }
             }
+            guard !Task.isCancelled, gen == loadGeneration else { return }
             startPlayer(url: localURL, headers: [:], useVLC: mode == .vlc, seekOffset: seekOffset)
         } catch {
-            guard gen == loadGeneration else { return }
+            guard !Task.isCancelled, gen == loadGeneration else { return }
             isLoading = false
             statusText = "Lỗi phát"
         }
     }
 
+    private func updateDisplayClock(clip: DriveClip, offsetSeconds: Double) {
+        let total = Int(clip.dayStartSecond + max(0, offsetSeconds))
+        let h = (total / 3600) % 24
+        let m = (total % 3600) / 60
+        let s = total % 60
+        displayClock = String(format: "%02d:%02d:%02d", h, m, s)
+    }
+
     private func startPlayer(url: URL, headers: [String: String], useVLC: Bool, seekOffset: Double) {
         usingVLC = useVLC
+        pendingSeekOffset = seekOffset
         if useVLC {
             avPlayer.pause()
             avPlayer.replaceCurrentItem(with: nil)
@@ -188,6 +210,7 @@ final class MultiCamTilePlayer: ObservableObject {
 
     private func observe(item: AVPlayerItem) {
         if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        if let timeObserver { avPlayer.removeTimeObserver(timeObserver); self.timeObserver = nil }
         statusObservation?.invalidate()
 
         statusObservation = item.observe(\.status, options: [.new]) { [weak self] pi, _ in
@@ -196,25 +219,44 @@ final class MultiCamTilePlayer: ObservableObject {
                 switch pi.status {
                 case .readyToPlay:
                     self.isLoading = false
+                    if self.pendingSeekOffset > 0.5 {
+                        let target = self.pendingSeekOffset
+                        self.pendingSeekOffset = 0
+                        await self.avPlayer.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+                    }
+                    self.avPlayer.play()
                     if pi.presentationSize.width <= 1 || pi.presentationSize.height <= 1, let clip = self.currentClip, let service = self.driveService {
+                        let offset = max(0, self.avPlayer.currentTime().seconds.isFinite ? self.avPlayer.currentTime().seconds : 0)
                         if let local = await DriveClipCache.shared.localFileURL(for: clip.id) {
-                            self.startPlayer(url: local, headers: [:], useVLC: true, seekOffset: 0)
+                            self.startPlayer(url: local, headers: [:], useVLC: true, seekOffset: offset)
                         } else if let (remote, headers) = try? await service.mediaRequest(for: clip) {
-                            self.startPlayer(url: remote, headers: headers, useVLC: true, seekOffset: 0)
+                            self.startPlayer(url: remote, headers: headers, useVLC: true, seekOffset: offset)
                         }
                     }
                 case .failed:
                     self.isLoading = false
                     if let clip = self.currentClip, let service = self.driveService {
+                        let offset = self.pendingSeekOffset
                         if let local = await DriveClipCache.shared.localFileURL(for: clip.id) {
-                            self.startPlayer(url: local, headers: [:], useVLC: true, seekOffset: 0)
+                            self.startPlayer(url: local, headers: [:], useVLC: true, seekOffset: offset)
                         } else if let (remote, headers) = try? await service.mediaRequest(for: clip) {
-                            self.startPlayer(url: remote, headers: headers, useVLC: true, seekOffset: 0)
+                            self.startPlayer(url: remote, headers: headers, useVLC: true, seekOffset: offset)
                         }
                     }
                 default:
                     break
                 }
+            }
+        }
+
+        timeObserver = avPlayer.addPeriodicTimeObserver(
+            forInterval: CMTime(seconds: 1.0, preferredTimescale: 600),
+            queue: .main
+        ) { [weak self] time in
+            Task { @MainActor [weak self] in
+                guard let self, !self.usingVLC, let clip = self.currentClip else { return }
+                let sec = time.seconds.isFinite ? max(0, time.seconds) : 0
+                self.updateDisplayClock(clip: clip, offsetSeconds: sec)
             }
         }
 
@@ -237,8 +279,11 @@ final class MultiCamTilePlayer: ObservableObject {
     }
 
     private func stopInternal() {
-        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver); self.endObserver = nil }
+        if let timeObserver { avPlayer.removeTimeObserver(timeObserver); self.timeObserver = nil }
         statusObservation?.invalidate()
+        statusObservation = nil
+        pendingSeekOffset = 0
         avPlayer.pause()
         avPlayer.replaceCurrentItem(with: nil)
         vlcController.stop()
@@ -441,7 +486,15 @@ private struct MultiCamTileView: View {
                         .foregroundStyle(.white)
                         .clipShape(Capsule())
                     Spacer()
-                    if let clip = tilePlayer.currentClip {
+                    if !tilePlayer.displayClock.isEmpty {
+                        Text(tilePlayer.displayClock)
+                            .font(.system(size: 9, design: .monospaced).bold())
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(Color.black.opacity(0.65))
+                            .foregroundStyle(.cyan)
+                            .clipShape(Capsule())
+                    } else if let clip = tilePlayer.currentClip {
                         Text(clip.startClockLabel)
                             .font(.system(size: 9, design: .monospaced).bold())
                             .padding(.horizontal, 6)
@@ -499,18 +552,15 @@ private struct MultiCamTileView: View {
             RoundedRectangle(cornerRadius: 10)
                 .stroke(isAudioActive ? Color.cyan : Color.white.opacity(0.14), lineWidth: isAudioActive ? 1.5 : 1)
         )
-        .onAppear {
+        .task(id: "\(camera.id)|\(dayName)|\(hour)|\(minute)") {
             tilePlayer.isMuted = !isAudioActive
-            Task { await tilePlayer.load(camera: camera, dayName: dayName, hour: hour, targetMinute: minute, service: driveService) }
+            await tilePlayer.load(camera: camera, dayName: dayName, hour: hour, targetMinute: minute, service: driveService)
         }
         .onDisappear {
             tilePlayer.stop()
         }
         .onChange(of: isAudioActive) { active in
             tilePlayer.isMuted = !active
-        }
-        .onChange(of: "\(dayName)_\(hour)_\(minute)") { _ in
-            Task { await tilePlayer.load(camera: camera, dayName: dayName, hour: hour, targetMinute: minute, service: driveService) }
         }
     }
 }
