@@ -10,11 +10,14 @@ struct MainTabView: View {
 
     var body: some View {
         TabView(selection: $selectedTab) {
-            LiveView(onOpenSettings: { selectedTab = 2 })
-                .tabItem {
-                    Label("Trực tiếp", systemImage: "dot.radiowaves.left.and.right")
-                }
-                .tag(0)
+            LiveView(
+                isTabActive: selectedTab == 0,
+                onOpenSettings: { selectedTab = 2 }
+            )
+            .tabItem {
+                Label("Trực tiếp", systemImage: "dot.radiowaves.left.and.right")
+            }
+            .tag(0)
 
             PlaybackView(onOpenSettings: { selectedTab = 2 })
                 .tabItem {

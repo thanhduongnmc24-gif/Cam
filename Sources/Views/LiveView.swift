@@ -34,6 +34,8 @@ struct LiveView: View {
     @EnvironmentObject var driveService: GoogleDriveService
     @EnvironmentObject var haService: HALiveService
     @Environment(\.scenePhase) private var scenePhase
+
+    var isTabActive: Bool = true
     let onOpenSettings: () -> Void
 
     @State private var swapMode: Bool = false
@@ -46,6 +48,11 @@ struct LiveView: View {
     @State private var hideControlsTask: Task<Void, Never>? = nil
 
     private let controlsAutoHideNanoseconds: UInt64 = 2_000_000_000
+
+    /// Chỉ cho phép 9 WebView lưới chạy khi đang ở tab Trực tiếp, app đang active và KHÔNG mở toàn màn hình.
+    private var shouldStreamGrid: Bool {
+        isTabActive && isViewActive && scenePhase == .active && fullscreenCam == nil
+    }
 
     private var necBaseURL: String {
         let raw = driveService.config.necCameraBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -169,11 +176,18 @@ struct LiveView: View {
                 isViewActive = false
                 hideControlsNow()
             }
+            .onChange(of: isTabActive) { active in
+                if !active {
+                    hideControlsNow()
+                }
+            }
             .onChange(of: scenePhase) { phase in
                 isViewActive = (phase == .active)
                 if phase == .active {
                     hideControlsNow()
                     reloadNonce &+= 1
+                } else {
+                    hideControlsNow()
                 }
             }
         }
@@ -305,7 +319,7 @@ struct LiveView: View {
         let isControlsVisible = (!swapMode && activeControlsCamId == cam.id)
 
         ZStack(alignment: .topTrailing) {
-            if isViewActive, let url = cam.url(baseURL: necBaseURL, mobile: true) {
+            if shouldStreamGrid, let url = cam.url(baseURL: necBaseURL, mobile: true) {
                 NECPanelWebView(
                     url: url,
                     reloadNonce: reloadNonce,
@@ -323,7 +337,7 @@ struct LiveView: View {
 
             // Transparent tap catcher when controls are hidden:
             // tapping reveals all controls (speaker, expand, close) for 2 seconds without blocking ScrollView scrolling.
-            if !swapMode && !isControlsVisible {
+            if shouldStreamGrid && !swapMode && !isControlsVisible {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -332,7 +346,7 @@ struct LiveView: View {
             }
 
             // Expand to fullscreen button (top-right, sits cleanly next to NEC panel controls)
-            if isControlsVisible {
+            if shouldStreamGrid && isControlsVisible {
                 Button {
                     hideControlsNow()
                     fullscreenCam = cam
@@ -508,8 +522,8 @@ private struct NECPanelWebView: UIViewRepresentable {
     private static let sharedProcessPool = WKProcessPool()
     private static let controlTouchHandlerName = "necControlTouch"
 
-    /// Injects initial mute enforcement AND overlay control hiding (speaker, close 'x', etc.)
-    /// into both the panel document and any nested go2rtc iframe.
+    /// Injects initial mute enforcement AND lightweight overlay control hiding (speaker, close 'x', etc.)
+    /// using incremental MutationObserver inspection to minimize CPU overhead.
     private static func panelScriptSource(initialVisible: Bool) -> String {
         let initialVisibleJS = initialVisible ? "true" : "false"
         return """
@@ -614,11 +628,26 @@ private struct NECPanelWebView: UIViewRepresentable {
             } catch (_) {}
           }
 
-          function scan() {
+          function inspectSubtree(rootNode) {
+            if (!rootNode || rootNode.nodeType !== 1) return;
+            const tag = rootNode.tagName;
+            if (tag === 'VIDEO' || tag === 'AUDIO') {
+              enforceInitialMute(rootNode);
+            } else {
+              tagControlElement(rootNode);
+            }
+            if (rootNode.querySelectorAll) {
+              rootNode.querySelectorAll('video, audio').forEach(enforceInitialMute);
+              rootNode.querySelectorAll('button, [role="button"], [onclick], div, span, a, svg').forEach(tagControlElement);
+            }
+          }
+
+          function fullScan() {
             ensureStyle();
-            document.querySelectorAll('video, audio').forEach(enforceInitialMute);
             if (document.body) {
-              document.body.querySelectorAll('*').forEach(tagControlElement);
+              inspectSubtree(document.body);
+            } else {
+              document.querySelectorAll('video, audio').forEach(enforceInitialMute);
             }
           }
 
@@ -631,18 +660,26 @@ private struct NECPanelWebView: UIViewRepresentable {
           }, true);
 
           ensureStyle();
-          const mo = new MutationObserver(scan);
+          const mo = new MutationObserver(function(mutations) {
+            for (let i = 0; i < mutations.length; i++) {
+              const added = mutations[i].addedNodes;
+              for (let j = 0; j < added.length; j++) {
+                if (added[j].nodeType === 1) {
+                  inspectSubtree(added[j]);
+                }
+              }
+            }
+          });
           if (document.documentElement) {
             mo.observe(document.documentElement, { childList: true, subtree: true });
           }
-          document.addEventListener('DOMContentLoaded', scan);
+          document.addEventListener('DOMContentLoaded', fullScan);
           window.addEventListener('load', function() {
-            scan();
+            fullScan();
             applyVisibility(window.__necControlsVisible);
           });
-          setTimeout(scan, 250);
-          setTimeout(scan, 900);
-          scan();
+          setTimeout(fullScan, 350);
+          fullScan();
         })();
         """
     }
@@ -736,6 +773,10 @@ private struct NECPanelWebView: UIViewRepresentable {
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         webView.navigationDelegate = nil
         webView.configuration.userContentController.removeScriptMessageHandler(forName: controlTouchHandlerName)
+        webView.evaluateJavaScript(
+            "document.querySelectorAll('video,audio').forEach(function(m){try{m.pause();m.srcObject=null;m.removeAttribute('src');m.load();}catch(e){}});",
+            completionHandler: nil
+        )
         webView.stopLoading()
         webView.loadHTMLString("", baseURL: nil)
     }
