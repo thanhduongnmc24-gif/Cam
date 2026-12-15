@@ -44,8 +44,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.thanhduong.drivecam
-        MARKETING_VERSION: "1.4.0"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "1.4.1"
+        CURRENT_PROJECT_VERSION: "7"
         SWIFT_VERSION: "5.9"
         ARCHS: arm64
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

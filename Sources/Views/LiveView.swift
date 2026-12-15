@@ -345,9 +345,44 @@ struct LiveView: View {
     }
 }
 
-// MARK: - Inline WKWebView matching NEC Dashboard iframe
+// MARK: - Inline WKWebView matching NEC Dashboard iframe (muted by default, multi-stream safe)
 
 private struct NECPanelWebView: UIViewRepresentable {
+    private static let sharedProcessPool = WKProcessPool()
+
+    /// Forces all <video>/<audio> inside the panel and its nested go2rtc iframe to start muted & inline,
+    /// so iOS never pauses other playing cameras when a new camera opens.
+    private static let defaultMuteScriptSource = """
+    (function() {
+      function enforceInitialMute(el) {
+        if (!el || el.dataset.necMuteWired) return;
+        el.dataset.necMuteWired = '1';
+        el.playsInline = true;
+        el.setAttribute('playsinline', '');
+        el.setAttribute('webkit-playsinline', '');
+        el.defaultMuted = true;
+        el.muted = true;
+        el.addEventListener('loadedmetadata', function() {
+          if (!el.dataset.necInitDone) {
+            el.dataset.necInitDone = '1';
+            el.muted = true;
+          }
+        }, { once: true });
+      }
+
+      function scan() {
+        document.querySelectorAll('video, audio').forEach(enforceInitialMute);
+      }
+
+      const mo = new MutationObserver(scan);
+      if (document.documentElement) {
+        mo.observe(document.documentElement, { childList: true, subtree: true });
+      }
+      document.addEventListener('DOMContentLoaded', scan);
+      scan();
+    })();
+    """
+
     let url: URL
     let reloadNonce: Int
 
@@ -361,9 +396,20 @@ private struct NECPanelWebView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
+        let contentController = WKUserContentController()
+        let script = WKUserScript(
+            source: Self.defaultMuteScriptSource,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        contentController.addUserScript(script)
+
         let config = WKWebViewConfiguration()
+        config.processPool = Self.sharedProcessPool
+        config.userContentController = contentController
         config.allowsInlineMediaPlayback = true
-        config.mediaTypesRequiringUserActionForPlayback = []
+        // Allow muted video autoplay without user gesture, while keeping audio muted until user taps 🔇
+        config.mediaTypesRequiringUserActionForPlayback = .audio
         config.allowsPictureInPictureMediaPlayback = true
 
         let webView = WKWebView(frame: .zero, configuration: config)

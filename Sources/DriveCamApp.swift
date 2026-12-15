@@ -27,7 +27,7 @@ struct DriveCamApp: App {
     private func configureAudioSession() {
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay, .allowBluetoothA2DP])
+            try session.setCategory(.playback, mode: .moviePlayback, options: [.mixWithOthers, .allowAirPlay, .allowBluetoothA2DP])
             try session.setActive(true)
         } catch {
             print("AVAudioSession error: \(error.localizedDescription)")
