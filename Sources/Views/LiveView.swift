@@ -86,40 +86,22 @@ struct LiveView: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                // Exact NEC Mobile neon dark-blue-purple background
                 necBackground.ignoresSafeArea()
 
                 ScrollView {
                     VStack(spacing: 8) {
-                        // Top NEC action bar (Status + 2+1 / Tất cả 9 toggle + Reset)
                         necTopBar
 
                         if swapMode {
-                            Text(
-                                firstSwapIndex == nil
-                                    ? "Chạm vào camera thứ 1 cần đổi vị trí"
-                                    : "Đang chọn: \(orderedCameras[firstSwapIndex!].name) — chạm camera thứ 2 để hoán đổi"
-                            )
-                            .font(.caption.bold())
-                            .foregroundStyle(.cyan)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 6)
-                            .frame(maxWidth: .infinity)
-                            .background(Color.cyan.opacity(0.14))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 10)
-                                    .stroke(Color.cyan.opacity(0.45), lineWidth: 1)
-                            )
-                            .clipShape(RoundedRectangle(cornerRadius: 10))
-                            .padding(.horizontal, 6)
+                            swapBanner
                         }
 
-                        // Slot 0 & Slot 1: 2 Large Full-Width Top Cameras (exact NEC Mobile cam_slot_mobile_top)
+                        // Slot 0 & Slot 1: 2 Large Full-Width Top Cameras
                         ForEach(Array(orderedCameras.prefix(2).enumerated()), id: \.element.id) { idx, cam in
                             necCameraCard(cam: cam, index: idx, isFeatured: true)
                         }
 
-                        // Slot 2..8: 2-Column Grid (exact NEC Mobile cam_slot_mobile_grid)
+                        // Slot 2..8: 2-Column Grid
                         LazyVGrid(
                             columns: [
                                 GridItem(.flexible(), spacing: 4),
@@ -247,15 +229,37 @@ struct LiveView: View {
         }
     }
 
-    // MARK: - NEC Neon Gradient Background
+    // MARK: - Subviews (split out for fast Swift type-checking)
+
+    private var swapBanner: some View {
+        let text: String
+        if let idx = firstSwapIndex, idx < orderedCameras.count {
+            text = "Đang chọn: \(orderedCameras[idx].name) — chạm camera thứ 2 để hoán đổi"
+        } else {
+            text = "Chạm vào camera thứ 1 cần đổi vị trí"
+        }
+        return Text(text)
+            .font(.caption.bold())
+            .foregroundStyle(.cyan)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+            .background(Color.cyan.opacity(0.14))
+            .overlay(
+                RoundedRectangle(cornerRadius: 10)
+                    .stroke(Color.cyan.opacity(0.45), lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 10))
+            .padding(.horizontal, 6)
+    }
 
     private var necBackground: some View {
         ZStack {
             LinearGradient(
                 colors: [
-                    Color(red: 0.012, green: 0.067, blue: 0.176), // #03112d
-                    Color(red: 0.067, green: 0.075, blue: 0.247), // #11133f
-                    Color(red: 0.259, green: 0.075, blue: 0.267)  // #421344
+                    Color(red: 0.012, green: 0.067, blue: 0.176),
+                    Color(red: 0.067, green: 0.075, blue: 0.247),
+                    Color(red: 0.259, green: 0.075, blue: 0.267)
                 ],
                 startPoint: .topLeading,
                 endPoint: .bottomTrailing
@@ -281,15 +285,18 @@ struct LiveView: View {
         }
     }
 
-    // MARK: - Top NEC Pill Bar
-
     private var necTopBar: some View {
-        HStack(spacing: 8) {
+        let statusLabel = ecoMode
+            ? "Trực tiếp (\(activeLiveCount)/\(orderedCameras.count) cam)"
+            : "Trực tiếp (\(orderedCameras.count) cam)"
+        let modeColor: Color = ecoMode ? .cyan : .orange
+
+        return HStack(spacing: 8) {
             HStack(spacing: 6) {
                 Circle()
                     .fill(Color.green)
                     .frame(width: 7, height: 7)
-                Text(ecoMode ? "Trực tiếp (\(activeLiveCount)/\(orderedCameras.count) cam)" : "Trực tiếp (\(orderedCameras.count) cam)")
+                Text(statusLabel)
                     .font(.caption.bold())
                     .foregroundStyle(.white)
             }
@@ -305,9 +312,7 @@ struct LiveView: View {
                     endPoint: .bottomTrailing
                 )
             )
-            .overlay(
-                Capsule().stroke(Color.cyan.opacity(0.45), lineWidth: 1)
-            )
+            .overlay(Capsule().stroke(Color.cyan.opacity(0.45), lineWidth: 1))
             .clipShape(Capsule())
 
             Spacer()
@@ -327,11 +332,9 @@ struct LiveView: View {
                 .font(.caption2.bold())
                 .padding(.horizontal, 10)
                 .padding(.vertical, 7)
-                .background(ecoMode ? Color.cyan.opacity(0.22) : Color.orange.opacity(0.22))
-                .foregroundStyle(ecoMode ? Color.cyan : Color.orange)
-                .overlay(
-                    Capsule().stroke(ecoMode ? Color.cyan.opacity(0.55) : Color.orange.opacity(0.55), lineWidth: 1)
-                )
+                .background(modeColor.opacity(0.22))
+                .foregroundStyle(modeColor)
+                .overlay(Capsule().stroke(modeColor.opacity(0.55), lineWidth: 1))
                 .clipShape(Capsule())
             }
 
@@ -352,21 +355,23 @@ struct LiveView: View {
         .padding(.horizontal, 6)
     }
 
-    // MARK: - Single NEC Camera Slot Card
-
     private func isCameraStreamEnabled(cam: NECCameraPanelItem, isFeatured: Bool) -> Bool {
         guard shouldStreamGrid else { return false }
         if !ecoMode { return true }
         return isFeatured || activeGridCamId == cam.id
     }
 
-    @ViewBuilder
     private func necCameraCard(cam: NECCameraPanelItem, index: Int, isFeatured: Bool) -> some View {
         let isSwapSelected = (firstSwapIndex == index)
         let isControlsVisible = (!swapMode && activeControlsCamId == cam.id)
         let streamEnabled = isCameraStreamEnabled(cam: cam, isFeatured: isFeatured)
+        let cornerRadius: CGFloat = isFeatured ? 14 : 11
+        let strokeColor: Color = isSwapSelected
+            ? Color.yellow
+            : Color(red: 0.40, green: 0.92, blue: 1.0).opacity(isFeatured ? 0.45 : 0.30)
+        let strokeWidth: CGFloat = isSwapSelected ? 2.5 : 1
 
-        ZStack(alignment: .topTrailing) {
+        return ZStack(alignment: .topTrailing) {
             if streamEnabled, let url = cam.url(baseURL: necBaseURL, mobile: true) {
                 NECPanelWebView(
                     url: url,
@@ -381,47 +386,20 @@ struct LiveView: View {
                 )
                 .allowsHitTesting(!swapMode && isControlsVisible)
             } else {
-                // Standby card when Mát máy mode is active (zero WebView CPU/GPU/thermal load on launch)
-                ZStack {
-                    Color(red: 0.04, green: 0.08, blue: 0.16)
-
-                    VStack(spacing: 6) {
-                        Image(systemName: "play.circle.fill")
-                            .font(.system(size: 26))
-                            .foregroundStyle(.cyan.opacity(0.88))
-                        Text("Chạm để xem")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.white.opacity(0.75))
-                    }
-
-                    VStack {
-                        HStack {
-                            Text(cam.name)
-                                .font(.caption2.bold())
-                                .foregroundStyle(.white)
-                                .lineLimit(1)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(Color.black.opacity(0.65))
-                                .clipShape(Capsule())
-                            Spacer()
-                        }
-                        Spacer()
-                    }
-                    .padding(6)
-                }
-                .contentShape(Rectangle())
-                .onTapGesture {
-                    if shouldStreamGrid && !swapMode {
+                NECCameraStandbyCard(
+                    camName: cam.name,
+                    canInteract: shouldStreamGrid && !swapMode,
+                    onTapActivate: {
                         withAnimation(.easeInOut(duration: 0.18)) {
                             activeGridCamId = cam.id
                         }
+                    },
+                    onTapFullscreen: {
+                        fullscreenCam = cam
                     }
-                }
+                )
             }
 
-            // Transparent tap catcher when controls are hidden on active stream:
-            // tapping reveals all controls (speaker, expand, close) for 2 seconds without blocking ScrollView scrolling.
             if streamEnabled && !swapMode && !isControlsVisible {
                 Color.clear
                     .contentShape(Rectangle())
@@ -430,93 +408,41 @@ struct LiveView: View {
                     }
             }
 
-            // Top-right action button on standby card (jump directly to fullscreen)
-            if !streamEnabled && shouldStreamGrid && !swapMode {
-                Button {
-                    fullscreenCam = cam
-                } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 9, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(6)
-                        .background(Color.black.opacity(0.55))
-                        .clipShape(Circle())
-                }
-                .padding(6)
-            }
-
-            // Expand to fullscreen (and standby toggle for grid tiles in Eco Mode)
             if streamEnabled && isControlsVisible {
-                HStack(spacing: 6) {
-                    if ecoMode && !isFeatured {
-                        Button {
-                            hideControlsNow()
-                            withAnimation(.easeInOut(duration: 0.18)) {
-                                if activeGridCamId == cam.id {
-                                    activeGridCamId = nil
-                                }
+                NECCameraControlsOverlay(
+                    isFeatured: isFeatured,
+                    showStandbyButton: ecoMode && !isFeatured,
+                    onStandby: {
+                        hideControlsNow()
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            if activeGridCamId == cam.id {
+                                activeGridCamId = nil
                             }
-                        } label: {
-                            Image(systemName: "snowflake")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundStyle(.cyan)
-                                .padding(5)
-                                .background(Color.black.opacity(0.62))
-                                .clipShape(Circle())
                         }
-                    }
-
-                    Button {
+                    },
+                    onFullscreen: {
                         hideControlsNow()
                         fullscreenCam = cam
-                    } label: {
-                        Image(systemName: "arrow.up.left.and.arrow.down.right")
-                            .font(.system(size: isFeatured ? 11 : 9, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(isFeatured ? 7 : 5)
-                            .background(Color.black.opacity(0.55))
-                            .clipShape(Circle())
                     }
-                }
-                .padding(.top, 6)
-                .padding(.trailing, 38)
-                .transition(.opacity)
+                )
             }
 
-            // Swap overlay when "Đổi vị trí" is active
             if swapMode {
-                Button {
-                    handleSwapTap(index: index)
-                } label: {
-                    ZStack {
-                        Color.black.opacity(isSwapSelected ? 0.52 : 0.32)
-                        VStack(spacing: 4) {
-                            Image(systemName: isSwapSelected ? "checkmark.circle.fill" : "arrow.left.arrow.right.circle.fill")
-                                .font(isFeatured ? .title : .title3)
-                                .foregroundStyle(isSwapSelected ? Color.yellow : Color.cyan)
-                            Text("#\(index + 1) \(cam.name)")
-                                .font(.caption.bold())
-                                .foregroundStyle(.white)
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(Color.black.opacity(0.65))
-                                .clipShape(Capsule())
-                        }
-                    }
-                }
+                NECCameraSwapOverlay(
+                    index: index,
+                    camName: cam.name,
+                    isFeatured: isFeatured,
+                    isSelected: isSwapSelected,
+                    onTap: { handleSwapTap(index: index) }
+                )
             }
         }
         .aspectRatio(16 / 9, contentMode: .fit)
         .background(Color.black)
-        .clipShape(RoundedRectangle(cornerRadius: isFeatured ? 14 : 11))
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
         .overlay(
-            RoundedRectangle(cornerRadius: isFeatured ? 14 : 11)
-                .stroke(
-                    isSwapSelected
-                        ? Color.yellow
-                        : Color(red: 0.40, green: 0.92, blue: 1.0).opacity(isFeatured ? 0.45 : 0.30),
-                    lineWidth: isSwapSelected ? 2.5 : 1
-                )
+            RoundedRectangle(cornerRadius: cornerRadius)
+                .stroke(strokeColor, lineWidth: strokeWidth)
         )
     }
 
@@ -530,6 +456,127 @@ struct LiveView: View {
             firstSwapIndex = nil
         } else {
             firstSwapIndex = index
+        }
+    }
+}
+
+// MARK: - Extracted Card Subviews (fast Swift compilation)
+
+private struct NECCameraStandbyCard: View {
+    let camName: String
+    let canInteract: Bool
+    let onTapActivate: () -> Void
+    let onTapFullscreen: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color(red: 0.04, green: 0.08, blue: 0.16)
+
+            VStack(spacing: 6) {
+                Image(systemName: "play.circle.fill")
+                    .font(.system(size: 26))
+                    .foregroundStyle(.cyan.opacity(0.88))
+                Text("Chạm để xem")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            VStack {
+                HStack {
+                    Text(camName)
+                        .font(.caption2.bold())
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Color.black.opacity(0.65))
+                        .clipShape(Capsule())
+                    Spacer()
+                }
+                Spacer()
+            }
+            .padding(6)
+
+            if canInteract {
+                Button(action: onTapFullscreen) {
+                    Image(systemName: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(6)
+                        .background(Color.black.opacity(0.55))
+                        .clipShape(Circle())
+                }
+                .padding(6)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if canInteract {
+                onTapActivate()
+            }
+        }
+    }
+}
+
+private struct NECCameraControlsOverlay: View {
+    let isFeatured: Bool
+    let showStandbyButton: Bool
+    let onStandby: () -> Void
+    let onFullscreen: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if showStandbyButton {
+                Button(action: onStandby) {
+                    Image(systemName: "snowflake")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(.cyan)
+                        .padding(5)
+                        .background(Color.black.opacity(0.62))
+                        .clipShape(Circle())
+                }
+            }
+
+            Button(action: onFullscreen) {
+                Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    .font(.system(size: isFeatured ? 11 : 9, weight: .bold))
+                    .foregroundStyle(.white)
+                    .padding(isFeatured ? 7 : 5)
+                    .background(Color.black.opacity(0.55))
+                    .clipShape(Circle())
+            }
+        }
+        .padding(.top, 6)
+        .padding(.trailing, 38)
+        .transition(.opacity)
+    }
+}
+
+private struct NECCameraSwapOverlay: View {
+    let index: Int
+    let camName: String
+    let isFeatured: Bool
+    let isSelected: Bool
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            ZStack {
+                Color.black.opacity(isSelected ? 0.52 : 0.32)
+                VStack(spacing: 4) {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "arrow.left.arrow.right.circle.fill")
+                        .font(isFeatured ? .title : .title3)
+                        .foregroundStyle(isSelected ? Color.yellow : Color.cyan)
+                    Text("#\(index + 1) \(camName)")
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.black.opacity(0.65))
+                        .clipShape(Capsule())
+                }
+            }
         }
     }
 }
@@ -637,14 +684,12 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
-// MARK: - Inline WKWebView matching NEC Dashboard iframe (muted by default, GPU-optimized without scroll-pausing or load delay)
+// MARK: - Inline WKWebView matching NEC Dashboard iframe
 
 private struct NECPanelWebView: UIViewRepresentable {
     private static let sharedProcessPool = WKProcessPool()
     private static let controlTouchHandlerName = "necControlTouch"
 
-    /// Injects initial mute enforcement, control-only hiding (preserving camera name labels),
-    /// and GPU/CPU thermal optimizations (disabling CSS blur/glow/animations in grid mode).
     private static func panelScriptSource(initialVisible: Bool, isGridTile: Bool) -> String {
         let initialVisibleJS = initialVisible ? "true" : "false"
         let isGridTileJS = isGridTile ? "true" : "false"
@@ -872,7 +917,6 @@ private struct NECPanelWebView: UIViewRepresentable {
         config.processPool = Self.sharedProcessPool
         config.userContentController = contentController
         config.allowsInlineMediaPlayback = true
-        // Allow muted video autoplay without user gesture, while keeping audio muted until user taps 🔇
         config.mediaTypesRequiringUserActionForPlayback = .audio
         config.allowsPictureInPictureMediaPlayback = !isGridTile
         config.allowsAirPlayForMediaPlayback = !isGridTile
