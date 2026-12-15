@@ -10,13 +10,14 @@ struct PlaybackView: View {
     @State private var isScrubbing = false
     @State private var scrubSeconds: Double = 0
     @State private var showingMultiCamPicker = false
+    @State private var multiCamMinute: Int = 0
 
     private let speeds: [Float] = [0.5, 1.0, 1.5, 2.0, 4.0, 8.0]
 
     private var activeMultiCameras: [DriveFileItem] {
         let saved = driveService.config.multiCamSelectedIds
         let matched = engine.cameraFolders.filter { saved.contains($0.id) }
-        if !matched.isEmpty { return Array(matched.prefix(4)) }
+        if !matched.isEmpty { return matched }
         return Array(engine.cameraFolders.prefix(4))
     }
 
@@ -26,15 +27,23 @@ struct PlaybackView: View {
                 if !driveService.isConfigured {
                     setupNeededView
                 } else {
-                    cameraMonthDayControls
+                    cameraMonthDaySingleRow
                     if driveService.config.isMultiCamMode {
                         MultiCamGridView(
                             selectedCameras: activeMultiCameras,
                             dayName: engine.selectedDay?.name ?? "",
-                            hour: engine.selectedHour,
+                            selectedHour: $engine.selectedHour,
+                            selectedMinute: $multiCamMinute,
                             onFocusSingleCamera: { cam in
                                 driveService.config.isMultiCamMode = false
                                 Task { await engine.selectCamera(cam) }
+                            },
+                            onRemoveCamera: { cam in
+                                var ids = activeMultiCameras.map(\.id)
+                                ids.removeAll { $0 == cam.id }
+                                if !ids.isEmpty {
+                                    driveService.config.multiCamSelectedIds = ids
+                                }
                             },
                             onOpenCameraPicker: { showingMultiCamPicker = true }
                         )
@@ -54,6 +63,7 @@ struct PlaybackView: View {
                             let nextMode = !driveService.config.isMultiCamMode
                             driveService.config.isMultiCamMode = nextMode
                             if nextMode {
+                                multiCamMinute = engine.currentClip?.startMinute ?? 0
                                 engine.stopPlayback()
                             } else if let clip = engine.currentClip {
                                 Task { await engine.playClip(clip, seekOffsetSeconds: engine.currentTimeSeconds, autoPlay: true) }
@@ -147,106 +157,121 @@ struct PlaybackView: View {
         }
     }
 
-    // MARK: - ComboBox Camera + ComboBox Month + Days in Month
+    // MARK: - Single Row: Camera ComboBox + Month ComboBox + Day ComboBox
 
-    private var cameraMonthDayControls: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                // Camera ComboBox
-                Menu {
-                    ForEach(engine.cameraFolders) { cam in
-                        Button {
-                            Task { await engine.selectCamera(cam) }
-                        } label: {
-                            HStack {
-                                Text(cam.friendlyCameraName)
-                                if engine.selectedCamera?.id == cam.id {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 6) {
-                        Image(systemName: "video.fill")
-                            .foregroundStyle(.cyan)
-                            .font(.caption)
-                        Text(engine.selectedCamera?.friendlyCameraName ?? "Chọn camera")
-                            .font(.subheadline.bold())
-                            .lineLimit(1)
-                        Spacer(minLength: 4)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 8)
-                    .background(Color.white.opacity(0.1))
-                    .foregroundStyle(.white)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                }
-
-                // Month ComboBox
-                if !engine.availableMonths.isEmpty {
-                    Menu {
-                        ForEach(engine.availableMonths, id: \.self) { ym in
-                            Button {
-                                Task { await engine.selectMonth(ym) }
-                            } label: {
-                                HStack {
-                                    Text(DriveFileItem.displayMonthTitle(for: ym))
-                                    if engine.selectedMonth == ym {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
-                            }
-                        }
+    private var cameraMonthDaySingleRow: some View {
+        HStack(spacing: 6) {
+            // 1. Camera ComboBox
+            Menu {
+                ForEach(engine.cameraFolders) { cam in
+                    Button {
+                        Task { await engine.selectCamera(cam) }
                     } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "calendar")
-                                .foregroundStyle(Color(red: 0.06, green: 0.73, blue: 0.51))
-                                .font(.caption)
-                            Text(DriveFileItem.displayMonthTitle(for: engine.selectedMonth))
-                                .font(.caption.bold())
-                                .lineLimit(1)
-                            Image(systemName: "chevron.down")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .background(Color.white.opacity(0.1))
-                        .foregroundStyle(.white)
-                        .clipShape(RoundedRectangle(cornerRadius: 10))
-                    }
-                }
-            }
-            .padding(.horizontal, 12)
-
-            // Days inside selected Month
-            if !engine.daysInSelectedMonth.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 6) {
-                        ForEach(engine.daysInSelectedMonth) { day in
-                            let selected = engine.selectedDay?.id == day.id
-                            Button {
-                                Task { await engine.selectDay(day) }
-                            } label: {
-                                Text(day.shortDayLabel)
-                                    .font(.caption.monospacedDigit().weight(selected ? .bold : .medium))
-                                    .padding(.horizontal, 11)
-                                    .padding(.vertical, 6)
-                                    .background(selected ? Color(red: 0.06, green: 0.73, blue: 0.51) : Color.white.opacity(0.08))
-                                    .foregroundStyle(.white)
-                                    .clipShape(Capsule())
+                        HStack {
+                            Text(cam.friendlyCameraName)
+                            if engine.selectedCamera?.id == cam.id {
+                                Image(systemName: "checkmark")
                             }
                         }
                     }
-                    .padding(.horizontal, 12)
                 }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "video.fill")
+                        .foregroundStyle(.cyan)
+                        .font(.caption2)
+                    Text(engine.selectedCamera?.friendlyCameraName ?? "Camera")
+                        .font(.caption.bold())
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 8)
+                .background(Color.white.opacity(0.1))
+                .foregroundStyle(.white)
+                .clipShape(RoundedRectangle(cornerRadius: 9))
             }
+
+            // 2. Month ComboBox
+            Menu {
+                ForEach(engine.availableMonths, id: \.self) { ym in
+                    Button {
+                        Task { await engine.selectMonth(ym) }
+                    } label: {
+                        HStack {
+                            Text(DriveFileItem.displayMonthTitle(for: ym))
+                            if engine.selectedMonth == ym {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "calendar")
+                        .foregroundStyle(Color(red: 0.06, green: 0.73, blue: 0.51))
+                        .font(.caption2)
+                    Text(shortMonthTitle(engine.selectedMonth))
+                        .font(.caption.monospacedDigit().bold())
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 8)
+                .background(Color.white.opacity(0.1))
+                .foregroundStyle(.white)
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+            }
+            .disabled(engine.availableMonths.isEmpty)
+
+            // 3. Day ComboBox
+            Menu {
+                ForEach(engine.daysInSelectedMonth) { day in
+                    Button {
+                        Task { await engine.selectDay(day) }
+                    } label: {
+                        HStack {
+                            Text(day.name)
+                            if engine.selectedDay?.id == day.id {
+                                Image(systemName: "checkmark")
+                            }
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(engine.selectedDay?.shortDayLabel ?? "Ngày")
+                        .font(.caption.monospacedDigit().bold())
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 9)
+                .padding(.vertical, 8)
+                .background(Color(red: 0.06, green: 0.73, blue: 0.51).opacity(0.28))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 9)
+                        .stroke(Color(red: 0.06, green: 0.73, blue: 0.51).opacity(0.65), lineWidth: 1)
+                )
+                .foregroundStyle(.white)
+                .clipShape(RoundedRectangle(cornerRadius: 9))
+            }
+            .disabled(engine.daysInSelectedMonth.isEmpty)
         }
+        .padding(.horizontal, 12)
         .padding(.top, 8)
+    }
+
+    private func shortMonthTitle(_ ym: String) -> String {
+        let parts = ym.split(separator: "-")
+        if parts.count == 2 { return "T\(parts[1])/\(parts[0].suffix(2))" }
+        return ym.isEmpty ? "Tháng" : ym
     }
 
     // MARK: - Video Player
@@ -284,25 +309,17 @@ struct PlaybackView: View {
                     }
                 }
 
+                // Clean overlay: ONLY timestamp & fullscreen button (no lightning icon / "Đệm" / filename)
                 VStack {
                     HStack {
                         if let clip = engine.currentClip {
-                            HStack(spacing: 6) {
-                                Text(clip.startClockLabel)
-                                    .font(.caption2.monospacedDigit().bold())
-                                Text(engine.isPlayingFromCache ? "⚡ Đệm" : "☁️ Drive")
-                                    .font(.caption2.bold())
-                                    .foregroundStyle(engine.isPlayingFromCache ? .green : .cyan)
-                                if engine.nextClipReady {
-                                    Text("• Kế tiếp 0ms")
-                                        .font(.caption2)
-                                        .foregroundStyle(.green.opacity(0.9))
-                                }
-                            }
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .background(Color.black.opacity(0.68))
-                            .clipShape(Capsule())
+                            Text(clip.startClockLabel)
+                                .font(.caption2.monospacedDigit().bold())
+                                .padding(.horizontal, 9)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.68))
+                                .foregroundStyle(.white)
+                                .clipShape(Capsule())
                         }
                         Spacer()
                         Button { isFullscreen = true } label: {
@@ -402,7 +419,7 @@ struct PlaybackView: View {
         }
     }
 
-    // MARK: - Timeline & Clips
+    // MARK: - Timeline & Hour/Minute Selector & Clips
 
     private var timelineAndClipsList: some View {
         ScrollView {
@@ -426,30 +443,64 @@ struct PlaybackView: View {
                 )
 
                 if let index = engine.dayIndex, !index.availableHours.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(index.availableHours, id: \.self) { hour in
-                                let clips = index.clipsByHour[hour]
-                                let isSel = engine.selectedHour == hour
+                    // Hour + Minute quick jump row
+                    HStack(spacing: 8) {
+                        Menu {
+                            ForEach(index.availableHours, id: \.self) { h in
                                 Button {
-                                    Task { await engine.selectHour(hour, autoPlayFirst: true) }
+                                    Task { await engine.selectHour(h, autoPlayFirst: true) }
                                 } label: {
-                                    VStack(spacing: 2) {
-                                        Text(String(format: "%02dh", hour)).font(.caption.bold())
-                                        Text(clips != nil ? "\(clips!.count) clip" : "...")
-                                            .font(.system(size: 9))
-                                            .opacity(0.75)
+                                    HStack {
+                                        Text(String(format: "%02d giờ", h))
+                                        if engine.selectedHour == h { Image(systemName: "checkmark") }
                                     }
-                                    .padding(.horizontal, 10)
-                                    .padding(.vertical, 6)
-                                    .background(isSel ? Color.cyan : Color.white.opacity(0.08))
-                                    .foregroundStyle(.white)
-                                    .clipShape(RoundedRectangle(cornerRadius: 8))
                                 }
                             }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "clock.fill").foregroundStyle(.cyan).font(.caption)
+                                Text(String(format: "%02d giờ", engine.selectedHour))
+                                    .font(.caption.monospacedDigit().bold())
+                                Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Color.white.opacity(0.1))
+                            .foregroundStyle(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
                         }
+
+                        Menu {
+                            ForEach(0..<60, id: \.self) { m in
+                                Button {
+                                    let targetDayMinute = Double(engine.selectedHour * 60 + m)
+                                    engine.scrubToDayMinute(targetDayMinute)
+                                } label: {
+                                    Text(String(format: "Phút %02d", m))
+                                }
+                            }
+                        } label: {
+                            HStack(spacing: 5) {
+                                Text(String(format: "Phút %02d", engine.currentClip?.startMinute ?? 0))
+                                    .font(.caption.monospacedDigit().bold())
+                                Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Color.white.opacity(0.1))
+                            .foregroundStyle(.white)
+                            .clipShape(RoundedRectangle(cornerRadius: 9))
+                        }
+
+                        Spacer()
+
+                        let count = index.clipsByHour[engine.selectedHour]?.count ?? 0
+                        Text("\(count) đoạn")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                     }
 
+                    // Clean time-only clips grid (no raw filename)
                     let hourClips = index.clipsByHour[engine.selectedHour] ?? []
                     LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                         ForEach(hourClips) { clip in
@@ -457,23 +508,18 @@ struct PlaybackView: View {
                             Button {
                                 Task { await engine.playClip(clip, seekOffsetSeconds: 0, autoPlay: true) }
                             } label: {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack {
-                                        Image(systemName: isActive ? "play.fill" : "film")
-                                            .font(.caption2)
-                                            .foregroundStyle(isActive ? Color.cyan : Color.secondary)
-                                        Text(clip.shortBadgeLabel)
-                                            .font(.caption.monospacedDigit().bold())
-                                            .foregroundStyle(.white)
-                                    }
-                                    Text(clip.formattedSize.isEmpty ? clip.fileName : clip.formattedSize)
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.secondary)
-                                        .lineLimit(1)
+                                HStack(spacing: 5) {
+                                    Image(systemName: isActive ? "play.fill" : "clock")
+                                        .font(.caption2)
+                                        .foregroundStyle(isActive ? Color.cyan : Color.secondary)
+                                    Text(clip.shortBadgeLabel)
+                                        .font(.caption.monospacedDigit().bold())
+                                        .foregroundStyle(.white)
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(8)
-                                .background(isActive ? Color.cyan.opacity(0.22) : Color.white.opacity(0.06))
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 10)
+                                .padding(.horizontal, 6)
+                                .background(isActive ? Color.cyan.opacity(0.24) : Color.white.opacity(0.06))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 9)
                                         .stroke(isActive ? Color.cyan : Color.clear, lineWidth: 1.2)
@@ -535,7 +581,7 @@ private struct MultiCamPickerSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section("Chọn tối đa 4 camera xem cùng lúc") {
+                Section("Chọn các camera muốn xem cùng lúc (không giới hạn số lượng)") {
                     ForEach(allCameras) { cam in
                         let checked = selectedIds.contains(cam.id)
                         Button {
@@ -543,7 +589,7 @@ private struct MultiCamPickerSheet: View {
                                 if selectedIds.count > 1 {
                                     selectedIds.removeAll { $0 == cam.id }
                                 }
-                            } else if selectedIds.count < 4 {
+                            } else {
                                 selectedIds.append(cam.id)
                             }
                         } label: {
@@ -563,9 +609,14 @@ private struct MultiCamPickerSheet: View {
                     }
                 }
             }
-            .navigationTitle("Chọn camera (Đa cam)")
+            .navigationTitle("Thêm / Chọn Camera")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Chọn tất cả") {
+                        selectedIds = allCameras.map(\.id)
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Xong") { dismiss() }
                         .fontWeight(.semibold)
