@@ -58,6 +58,24 @@ struct DriveConfig: Codable, Equatable {
     var retentionDays: Int = 0
     var lastRetentionCleanupEpoch: Double = 0
 
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        authMode = (try? c.decodeIfPresent(DriveAuthMode.self, forKey: .authMode)) ?? .oauth
+        rootFolderInput = (try? c.decodeIfPresent(String.self, forKey: .rootFolderInput)) ?? ""
+        oauthClientId = (try? c.decodeIfPresent(String.self, forKey: .oauthClientId)) ?? "1000462455850-e6evsovtcoq909e4mnl66dopj2jpcnhu.apps.googleusercontent.com"
+        playerMode = (try? c.decodeIfPresent(DrivePlayerMode.self, forKey: .playerMode)) ?? .auto
+        preloadNextClips = (try? c.decodeIfPresent(Bool.self, forKey: .preloadNextClips)) ?? true
+        maxCacheMB = (try? c.decodeIfPresent(Int.self, forKey: .maxCacheMB)) ?? 600
+        lastSelectedCameraId = (try? c.decodeIfPresent(String.self, forKey: .lastSelectedCameraId)) ?? ""
+        lastSelectedCameraName = (try? c.decodeIfPresent(String.self, forKey: .lastSelectedCameraName)) ?? ""
+        isMultiCamMode = (try? c.decodeIfPresent(Bool.self, forKey: .isMultiCamMode)) ?? false
+        multiCamSelectedIds = (try? c.decodeIfPresent([String].self, forKey: .multiCamSelectedIds)) ?? []
+        retentionDays = (try? c.decodeIfPresent(Int.self, forKey: .retentionDays)) ?? 0
+        lastRetentionCleanupEpoch = (try? c.decodeIfPresent(Double.self, forKey: .lastRetentionCleanupEpoch)) ?? 0
+    }
+
     var resolvedRootFolderId: String {
         Self.extractFolderId(from: rootFolderInput)
     }

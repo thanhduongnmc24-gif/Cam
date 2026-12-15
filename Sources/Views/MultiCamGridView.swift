@@ -97,7 +97,18 @@ final class MultiCamTilePlayer: ObservableObject {
             } else {
                 let (remoteURL, headers) = try await service.mediaRequest(for: clip)
                 guard gen == loadGeneration else { return }
-                startPlayer(url: remoteURL, headers: headers, useVLC: mode == .vlc)
+                if let downloaded = await DriveClipCache.shared.preload(
+                    clipId: clip.id,
+                    remoteURL: remoteURL,
+                    headers: headers,
+                    maxCacheMB: service.config.maxCacheMB
+                ) {
+                    guard gen == loadGeneration else { return }
+                    startPlayer(url: downloaded, headers: [:], useVLC: mode == .vlc)
+                } else {
+                    guard gen == loadGeneration else { return }
+                    startPlayer(url: remoteURL, headers: headers, useVLC: mode == .vlc)
+                }
             }
         } catch {
             guard gen == loadGeneration else { return }

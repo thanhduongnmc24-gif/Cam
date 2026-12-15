@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct TimelineView: View {
+struct DriveTimelineView: View {
     let clips: [DriveClip]
     let currentDayMinute: Double
     let isIndexingBackground: Bool

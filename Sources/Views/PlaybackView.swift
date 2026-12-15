@@ -418,7 +418,7 @@ struct PlaybackView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10))
                 }
 
-                TimelineView(
+                DriveTimelineView(
                     clips: engine.dayIndex?.allClips ?? [],
                     currentDayMinute: engine.currentDayMinute,
                     isIndexingBackground: !(engine.dayIndex?.isFullyIndexed ?? true),

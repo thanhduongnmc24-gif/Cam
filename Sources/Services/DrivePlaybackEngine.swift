@@ -268,18 +268,38 @@ final class DrivePlaybackEngine: ObservableObject {
         let mode = service.config.playerMode
 
         do {
-            if let localURL = await DriveClipCache.shared.localFileURL(for: clip.id) {
+            let localURL: URL
+            if let cached = await DriveClipCache.shared.localFileURL(for: clip.id) {
                 guard gen == playGeneration else { return }
+                localURL = cached
                 isPlayingFromCache = true
-                let useVLC = (mode == .vlc) || (mode == .auto && Self.mp4HasHev1WithoutHvc1(at: localURL))
-                startPlayer(url: localURL, headers: [:], useVLC: useVLC, seekSeconds: seekOffsetSeconds, autoPlay: autoPlay)
             } else {
+                // Download via URLSession first so Google Drive OAuth 302 redirects never fail in AVPlayer/VLC
                 let (remoteURL, headers) = try await service.mediaRequest(for: clip)
                 guard gen == playGeneration else { return }
-                isPlayingFromCache = false
-                let useVLC = (mode == .vlc)
-                startPlayer(url: remoteURL, headers: headers, useVLC: useVLC, seekSeconds: seekOffsetSeconds, autoPlay: autoPlay)
+                if let downloaded = await DriveClipCache.shared.preload(
+                    clipId: clip.id,
+                    remoteURL: remoteURL,
+                    headers: headers,
+                    maxCacheMB: service.config.maxCacheMB
+                ) {
+                    guard gen == playGeneration else { return }
+                    localURL = downloaded
+                    isPlayingFromCache = true
+                } else {
+                    guard gen == playGeneration else { return }
+                    isPlayingFromCache = false
+                    let useVLC = (mode == .vlc)
+                    startPlayer(url: remoteURL, headers: headers, useVLC: useVLC, seekSeconds: seekOffsetSeconds, autoPlay: autoPlay)
+                    if service.config.preloadNextClips {
+                        startPreloadingUpcoming(after: clip, service: service, generation: gen)
+                    }
+                    return
+                }
             }
+
+            let useVLC = (mode == .vlc) || (mode == .auto && Self.mp4HasHev1WithoutHvc1(at: localURL))
+            startPlayer(url: localURL, headers: [:], useVLC: useVLC, seekSeconds: seekOffsetSeconds, autoPlay: autoPlay)
 
             if service.config.preloadNextClips {
                 startPreloadingUpcoming(after: clip, service: service, generation: gen)
