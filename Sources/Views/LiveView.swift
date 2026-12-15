@@ -42,6 +42,11 @@ struct LiveView: View {
     @State private var reloadNonce: Int = 0
     @State private var isViewActive: Bool = true
 
+    @State private var activeControlsCamId: String? = nil
+    @State private var hideControlsTask: Task<Void, Never>? = nil
+
+    private let controlsAutoHideNanoseconds: UInt64 = 2_000_000_000
+
     private var necBaseURL: String {
         let raw = driveService.config.necCameraBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         return raw.isEmpty ? "https://camera.ha-duongnt.io.vn" : raw
@@ -123,6 +128,9 @@ struct LiveView: View {
                             swapMode.toggle()
                             firstSwapIndex = nil
                         }
+                        if swapMode {
+                            hideControlsNow()
+                        }
                     } label: {
                         HStack(spacing: 4) {
                             Image(systemName: "arrow.left.arrow.right")
@@ -135,6 +143,7 @@ struct LiveView: View {
 
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
+                        hideControlsNow()
                         reloadNonce &+= 1
                     } label: {
                         Image(systemName: "arrow.clockwise")
@@ -143,19 +152,65 @@ struct LiveView: View {
                 }
             }
             .fullScreenCover(item: $fullscreenCam) { cam in
-                necFullscreenModal(cam: cam)
+                NECFullscreenCameraView(
+                    cam: cam,
+                    baseURL: necBaseURL,
+                    reloadNonce: reloadNonce,
+                    autoHideNanoseconds: controlsAutoHideNanoseconds,
+                    onDismiss: {
+                        fullscreenCam = nil
+                    }
+                )
             }
             .onAppear {
                 isViewActive = true
             }
             .onDisappear {
                 isViewActive = false
+                hideControlsNow()
             }
             .onChange(of: scenePhase) { phase in
                 isViewActive = (phase == .active)
                 if phase == .active {
+                    hideControlsNow()
                     reloadNonce &+= 1
                 }
+            }
+        }
+    }
+
+    // MARK: - Auto-Hide Controls Helpers
+
+    private func showControls(for camId: String) {
+        hideControlsTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.18)) {
+            activeControlsCamId = camId
+        }
+        scheduleHideControls(for: camId)
+    }
+
+    private func scheduleHideControls(for camId: String) {
+        hideControlsTask?.cancel()
+        let delay = controlsAutoHideNanoseconds
+        hideControlsTask = Task {
+            try? await Task.sleep(nanoseconds: delay)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if activeControlsCamId == camId {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        activeControlsCamId = nil
+                    }
+                }
+            }
+        }
+    }
+
+    private func hideControlsNow() {
+        hideControlsTask?.cancel()
+        hideControlsTask = nil
+        if activeControlsCamId != nil {
+            withAnimation(.easeInOut(duration: 0.18)) {
+                activeControlsCamId = nil
             }
         }
     }
@@ -247,17 +302,39 @@ struct LiveView: View {
     @ViewBuilder
     private func necCameraCard(cam: NECCameraPanelItem, index: Int, isFeatured: Bool) -> some View {
         let isSwapSelected = (firstSwapIndex == index)
+        let isControlsVisible = (!swapMode && activeControlsCamId == cam.id)
+
         ZStack(alignment: .topTrailing) {
             if isViewActive, let url = cam.url(baseURL: necBaseURL, mobile: true) {
-                NECPanelWebView(url: url, reloadNonce: reloadNonce)
-                    .allowsHitTesting(!swapMode)
+                NECPanelWebView(
+                    url: url,
+                    reloadNonce: reloadNonce,
+                    controlsVisible: isControlsVisible,
+                    onControlInteraction: {
+                        if activeControlsCamId == cam.id {
+                            scheduleHideControls(for: cam.id)
+                        }
+                    }
+                )
+                .allowsHitTesting(!swapMode && isControlsVisible)
             } else {
                 Color.black
             }
 
+            // Transparent tap catcher when controls are hidden:
+            // tapping reveals all controls (speaker, expand, close) for 2 seconds without blocking ScrollView scrolling.
+            if !swapMode && !isControlsVisible {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        showControls(for: cam.id)
+                    }
+            }
+
             // Expand to fullscreen button (top-right, sits cleanly next to NEC panel controls)
-            if !swapMode {
+            if isControlsVisible {
                 Button {
+                    hideControlsNow()
                     fullscreenCam = cam
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -269,6 +346,7 @@ struct LiveView: View {
                 }
                 .padding(.top, 6)
                 .padding(.trailing, 38)
+                .transition(.opacity)
             }
 
             // Swap overlay when "Đổi vị trí" is active
@@ -320,75 +398,281 @@ struct LiveView: View {
             firstSwapIndex = index
         }
     }
+}
 
-    // MARK: - Fullscreen Modal
+// MARK: - Fullscreen Camera Modal (tap to show controls, auto-hide after 2s)
 
-    private func necFullscreenModal(cam: NECCameraPanelItem) -> some View {
+private struct NECFullscreenCameraView: View {
+    let cam: NECCameraPanelItem
+    let baseURL: String
+    let reloadNonce: Int
+    let autoHideNanoseconds: UInt64
+    let onDismiss: () -> Void
+
+    @State private var controlsVisible: Bool = false
+    @State private var hideTask: Task<Void, Never>? = nil
+
+    var body: some View {
         ZStack(alignment: .topTrailing) {
             Color.black.ignoresSafeArea()
-            if let url = cam.url(baseURL: necBaseURL, mobile: true) {
-                NECPanelWebView(url: url, reloadNonce: reloadNonce)
+
+            if let url = cam.url(baseURL: baseURL, mobile: true) {
+                NECPanelWebView(
+                    url: url,
+                    reloadNonce: reloadNonce,
+                    controlsVisible: controlsVisible,
+                    onControlInteraction: {
+                        if controlsVisible {
+                            scheduleHide()
+                        }
+                    }
+                )
+                .allowsHitTesting(controlsVisible)
+                .ignoresSafeArea()
+            }
+
+            if !controlsVisible {
+                Color.clear
+                    .contentShape(Rectangle())
                     .ignoresSafeArea()
+                    .onTapGesture {
+                        showControls()
+                    }
             }
-            Button {
-                fullscreenCam = nil
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.headline.bold())
-                    .foregroundStyle(.white)
-                    .padding(11)
-                    .background(Color.black.opacity(0.72))
-                    .clipShape(Circle())
+
+            if controlsVisible {
+                Button {
+                    hideTask?.cancel()
+                    onDismiss()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.headline.bold())
+                        .foregroundStyle(.white)
+                        .padding(11)
+                        .background(Color.black.opacity(0.72))
+                        .clipShape(Circle())
+                }
+                .padding()
+                .transition(.opacity)
             }
-            .padding()
+        }
+        .onAppear {
+            showControls()
+        }
+        .onDisappear {
+            hideTask?.cancel()
+            hideTask = nil
+        }
+    }
+
+    private func showControls() {
+        hideTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.18)) {
+            controlsVisible = true
+        }
+        scheduleHide()
+    }
+
+    private func scheduleHide() {
+        hideTask?.cancel()
+        let delay = autoHideNanoseconds
+        hideTask = Task {
+            try? await Task.sleep(nanoseconds: delay)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    controlsVisible = false
+                }
+            }
         }
     }
 }
 
-// MARK: - Inline WKWebView matching NEC Dashboard iframe (muted by default, multi-stream safe)
+// MARK: - Weak WKScriptMessageHandler Proxy (avoids retain cycles)
+
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var delegate: WKScriptMessageHandler?
+
+    init(delegate: WKScriptMessageHandler) {
+        self.delegate = delegate
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        delegate?.userContentController(userContentController, didReceive: message)
+    }
+}
+
+// MARK: - Inline WKWebView matching NEC Dashboard iframe (muted by default, auto-hide overlay controls)
 
 private struct NECPanelWebView: UIViewRepresentable {
     private static let sharedProcessPool = WKProcessPool()
+    private static let controlTouchHandlerName = "necControlTouch"
 
-    /// Forces all <video>/<audio> inside the panel and its nested go2rtc iframe to start muted & inline,
-    /// so iOS never pauses other playing cameras when a new camera opens.
-    private static let defaultMuteScriptSource = """
-    (function() {
-      function enforceInitialMute(el) {
-        if (!el || el.dataset.necMuteWired) return;
-        el.dataset.necMuteWired = '1';
-        el.playsInline = true;
-        el.setAttribute('playsinline', '');
-        el.setAttribute('webkit-playsinline', '');
-        el.defaultMuted = true;
-        el.muted = true;
-        el.addEventListener('loadedmetadata', function() {
-          if (!el.dataset.necInitDone) {
-            el.dataset.necInitDone = '1';
-            el.muted = true;
+    /// Injects initial mute enforcement AND overlay control hiding (speaker, close 'x', etc.)
+    /// into both the panel document and any nested go2rtc iframe.
+    private static func panelScriptSource(initialVisible: Bool) -> String {
+        let initialVisibleJS = initialVisible ? "true" : "false"
+        return """
+        (function() {
+          const STYLE_ID = 'nec-app-controls-style';
+          const HIDDEN_CLASS = 'nec-app-controls-hidden';
+          const SKIP_TAGS = new Set(['HTML', 'BODY', 'HEAD', 'SCRIPT', 'STYLE', 'LINK', 'META', 'VIDEO', 'AUDIO', 'CANVAS', 'IFRAME', 'SOURCE', 'TRACK']);
+          const CTRL_KEYWORD_RE = /(btn|button|mute|unmute|audio|sound|speaker|volume|close|stop|power|ctrl|control|toggle|action|fullscreen|expand|reload)/i;
+
+          window.__necControlsVisible = \(initialVisibleJS);
+
+          function ensureStyle() {
+            const root = document.documentElement;
+            if (!root) return;
+            if (!document.getElementById(STYLE_ID)) {
+              const st = document.createElement('style');
+              st.id = STYLE_ID;
+              st.textContent =
+                'html.' + HIDDEN_CLASS + ' button,' +
+                'html.' + HIDDEN_CLASS + ' [role="button"],' +
+                'html.' + HIDDEN_CLASS + ' [data-nec-ctrl="1"] {' +
+                '  opacity: 0 !important;' +
+                '  visibility: hidden !important;' +
+                '  pointer-events: none !important;' +
+                '}' +
+                'html:not(.' + HIDDEN_CLASS + ') button,' +
+                'html:not(.' + HIDDEN_CLASS + ') [role="button"],' +
+                'html:not(.' + HIDDEN_CLASS + ') [data-nec-ctrl="1"] {' +
+                '  transition: opacity 0.18s ease !important;' +
+                '}';
+              (document.head || root).appendChild(st);
+            }
+            root.classList.toggle(HIDDEN_CLASS, !window.__necControlsVisible);
           }
-        }, { once: true });
-      }
 
-      function scan() {
-        document.querySelectorAll('video, audio').forEach(enforceInitialMute);
-      }
+          function applyVisibility(visible) {
+            window.__necControlsVisible = !!visible;
+            ensureStyle();
+            if (document.documentElement) {
+              document.documentElement.classList.toggle(HIDDEN_CLASS, !window.__necControlsVisible);
+            }
+            document.querySelectorAll('iframe').forEach(function(frame) {
+              try {
+                if (frame.contentWindow) {
+                  frame.contentWindow.postMessage({ type: 'necAppControlsVisible', visible: !!visible }, '*');
+                }
+              } catch (_) {}
+            });
+          }
 
-      const mo = new MutationObserver(scan);
-      if (document.documentElement) {
-        mo.observe(document.documentElement, { childList: true, subtree: true });
-      }
-      document.addEventListener('DOMContentLoaded', scan);
-      scan();
-    })();
-    """
+          window.__necSetControlsVisible = applyVisibility;
+
+          window.addEventListener('message', function(ev) {
+            if (ev && ev.data && ev.data.type === 'necAppControlsVisible') {
+              applyVisibility(!!ev.data.visible);
+            }
+          });
+
+          function enforceInitialMute(el) {
+            if (!el || el.dataset.necMuteWired) return;
+            el.dataset.necMuteWired = '1';
+            el.playsInline = true;
+            el.setAttribute('playsinline', '');
+            el.setAttribute('webkit-playsinline', '');
+            el.defaultMuted = true;
+            el.muted = true;
+            el.addEventListener('loadedmetadata', function() {
+              if (!el.dataset.necInitDone) {
+                el.dataset.necInitDone = '1';
+                el.muted = true;
+              }
+            }, { once: true });
+          }
+
+          function tagControlElement(el) {
+            if (!el || el.nodeType !== 1 || el.dataset.necCtrl === '1') return;
+            if (SKIP_TAGS.has(el.tagName)) return;
+            if (el.querySelector && el.querySelector('video, canvas, iframe')) return;
+
+            const tag = el.tagName;
+            const role = (el.getAttribute && el.getAttribute('role')) || '';
+            const idAndClass = ((el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '')).trim();
+
+            if (tag === 'BUTTON' || role === 'button' || CTRL_KEYWORD_RE.test(idAndClass)) {
+              el.dataset.necCtrl = '1';
+              return;
+            }
+
+            try {
+              const cs = window.getComputedStyle(el);
+              if (!cs || cs.display === 'none') return;
+              const isOverlay = (cs.position === 'fixed' || cs.position === 'absolute');
+              const isClickable = (cs.cursor === 'pointer' || typeof el.onclick === 'function' || el.hasAttribute('onclick'));
+              if (!isOverlay && !isClickable) return;
+
+              const rect = el.getBoundingClientRect();
+              const maxW = Math.max(window.innerWidth * 0.45, 140);
+              const maxH = Math.max(window.innerHeight * 0.45, 100);
+              if (rect.width > 0 && rect.height > 0 && rect.width <= maxW && rect.height <= maxH) {
+                el.dataset.necCtrl = '1';
+              }
+            } catch (_) {}
+          }
+
+          function scan() {
+            ensureStyle();
+            document.querySelectorAll('video, audio').forEach(enforceInitialMute);
+            if (document.body) {
+              document.body.querySelectorAll('*').forEach(tagControlElement);
+            }
+          }
+
+          document.addEventListener('pointerdown', function() {
+            if (window.__necControlsVisible) {
+              try {
+                window.webkit.messageHandlers.\(controlTouchHandlerName).postMessage('touch');
+              } catch (_) {}
+            }
+          }, true);
+
+          ensureStyle();
+          const mo = new MutationObserver(scan);
+          if (document.documentElement) {
+            mo.observe(document.documentElement, { childList: true, subtree: true });
+          }
+          document.addEventListener('DOMContentLoaded', scan);
+          window.addEventListener('load', function() {
+            scan();
+            applyVisibility(window.__necControlsVisible);
+          });
+          setTimeout(scan, 250);
+          setTimeout(scan, 900);
+          scan();
+        })();
+        """
+    }
+
+    private static func applyControlsVisibility(_ visible: Bool, to webView: WKWebView) {
+        let js = "if (window.__necSetControlsVisible) { window.__necSetControlsVisible(\(visible ? "true" : "false")); }"
+        webView.evaluateJavaScript(js, completionHandler: nil)
+    }
 
     let url: URL
     let reloadNonce: Int
+    let controlsVisible: Bool
+    let onControlInteraction: () -> Void
 
-    final class Coordinator {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         var lastURL: URL?
         var lastNonce: Int = -1
+        var lastControlsVisible: Bool? = nil
+        var onControlInteraction: (() -> Void)?
+
+        func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard message.name == NECPanelWebView.controlTouchHandlerName else { return }
+            DispatchQueue.main.async { [weak self] in
+                self?.onControlInteraction?()
+            }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            NECPanelWebView.applyControlsVisibility(lastControlsVisible ?? false, to: webView)
+        }
     }
 
     func makeCoordinator() -> Coordinator {
@@ -396,13 +680,20 @@ private struct NECPanelWebView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> WKWebView {
+        context.coordinator.onControlInteraction = onControlInteraction
+        context.coordinator.lastControlsVisible = controlsVisible
+
         let contentController = WKUserContentController()
         let script = WKUserScript(
-            source: Self.defaultMuteScriptSource,
+            source: Self.panelScriptSource(initialVisible: controlsVisible),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: false
         )
         contentController.addUserScript(script)
+        contentController.add(
+            WeakScriptMessageHandler(delegate: context.coordinator),
+            name: Self.controlTouchHandlerName
+        )
 
         let config = WKWebViewConfiguration()
         config.processPool = Self.sharedProcessPool
@@ -413,6 +704,7 @@ private struct NECPanelWebView: UIViewRepresentable {
         config.allowsPictureInPictureMediaPlayback = true
 
         let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
         webView.isOpaque = false
         webView.backgroundColor = .black
         webView.scrollView.backgroundColor = .black
@@ -423,16 +715,27 @@ private struct NECPanelWebView: UIViewRepresentable {
     }
 
     func updateUIView(_ webView: WKWebView, context: Context) {
+        context.coordinator.onControlInteraction = onControlInteraction
+
         if context.coordinator.lastURL != url || context.coordinator.lastNonce != reloadNonce {
             context.coordinator.lastURL = url
             context.coordinator.lastNonce = reloadNonce
+            context.coordinator.lastControlsVisible = controlsVisible
             var req = URLRequest(url: url)
             req.cachePolicy = .reloadIgnoringLocalCacheData
             webView.load(req)
+            return
+        }
+
+        if context.coordinator.lastControlsVisible != controlsVisible {
+            context.coordinator.lastControlsVisible = controlsVisible
+            Self.applyControlsVisibility(controlsVisible, to: webView)
         }
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        webView.navigationDelegate = nil
+        webView.configuration.userContentController.removeScriptMessageHandler(forName: controlTouchHandlerName)
         webView.stopLoading()
         webView.loadHTMLString("", baseURL: nil)
     }
