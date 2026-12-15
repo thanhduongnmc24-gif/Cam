@@ -38,18 +38,21 @@ struct LiveView: View {
     var isTabActive: Bool = true
     let onOpenSettings: () -> Void
 
+    @State private var ecoMode: Bool = true
     @State private var swapMode: Bool = false
     @State private var firstSwapIndex: Int? = nil
     @State private var fullscreenCam: NECCameraPanelItem? = nil
     @State private var reloadNonce: Int = 0
     @State private var isViewActive: Bool = true
+    @State private var wasInBackground: Bool = false
 
+    @State private var activeGridCamId: String? = nil
     @State private var activeControlsCamId: String? = nil
     @State private var hideControlsTask: Task<Void, Never>? = nil
 
     private let controlsAutoHideNanoseconds: UInt64 = 2_000_000_000
 
-    /// Chỉ cho phép 9 WebView lưới chạy khi đang ở tab Trực tiếp, app đang active và KHÔNG mở toàn màn hình.
+    /// Chỉ cho phép WebView lưới chạy khi đang ở tab Trực tiếp, app đang active và KHÔNG mở toàn màn hình.
     private var shouldStreamGrid: Bool {
         isTabActive && isViewActive && scenePhase == .active && fullscreenCam == nil
     }
@@ -72,6 +75,14 @@ struct LiveView: View {
         return result
     }
 
+    private var activeLiveCount: Int {
+        guard shouldStreamGrid else { return 0 }
+        if !ecoMode { return orderedCameras.count }
+        let featuredCount = min(2, orderedCameras.count)
+        let extra = (activeGridCamId != nil) ? 1 : 0
+        return featuredCount + extra
+    }
+
     var body: some View {
         NavigationStack {
             ZStack {
@@ -80,7 +91,7 @@ struct LiveView: View {
 
                 ScrollView {
                     VStack(spacing: 8) {
-                        // Top NEC action bar (Swap order + Reset + Reload)
+                        // Top NEC action bar (Status + 2+1 / Tất cả 9 toggle + Reset)
                         necTopBar
 
                         if swapMode {
@@ -183,10 +194,17 @@ struct LiveView: View {
             }
             .onChange(of: scenePhase) { phase in
                 isViewActive = (phase == .active)
-                if phase == .active {
+                switch phase {
+                case .background:
+                    wasInBackground = true
                     hideControlsNow()
-                    reloadNonce &+= 1
-                } else {
+                case .active:
+                    hideControlsNow()
+                    if wasInBackground {
+                        wasInBackground = false
+                        reloadNonce &+= 1
+                    }
+                default:
                     hideControlsNow()
                 }
             }
@@ -271,7 +289,7 @@ struct LiveView: View {
                 Circle()
                     .fill(Color.green)
                     .frame(width: 7, height: 7)
-                Text("Trực tiếp 4G / Wi-Fi (\(orderedCameras.count) cam)")
+                Text(ecoMode ? "Trực tiếp (\(activeLiveCount)/\(orderedCameras.count) cam)" : "Trực tiếp (\(orderedCameras.count) cam)")
                     .font(.caption.bold())
                     .foregroundStyle(.white)
             }
@@ -294,6 +312,29 @@ struct LiveView: View {
 
             Spacer()
 
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    ecoMode.toggle()
+                    if !ecoMode {
+                        activeGridCamId = nil
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: ecoMode ? "snowflake" : "square.grid.3x3.fill")
+                    Text(ecoMode ? "Mát máy" : "Tất cả 9")
+                }
+                .font(.caption2.bold())
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
+                .background(ecoMode ? Color.cyan.opacity(0.22) : Color.orange.opacity(0.22))
+                .foregroundStyle(ecoMode ? Color.cyan : Color.orange)
+                .overlay(
+                    Capsule().stroke(ecoMode ? Color.cyan.opacity(0.55) : Color.orange.opacity(0.55), lineWidth: 1)
+                )
+                .clipShape(Capsule())
+            }
+
             if !driveService.config.necCamOrder.isEmpty {
                 Button {
                     driveService.config.necCamOrder = []
@@ -313,17 +354,25 @@ struct LiveView: View {
 
     // MARK: - Single NEC Camera Slot Card
 
+    private func isCameraStreamEnabled(cam: NECCameraPanelItem, isFeatured: Bool) -> Bool {
+        guard shouldStreamGrid else { return false }
+        if !ecoMode { return true }
+        return isFeatured || activeGridCamId == cam.id
+    }
+
     @ViewBuilder
     private func necCameraCard(cam: NECCameraPanelItem, index: Int, isFeatured: Bool) -> some View {
         let isSwapSelected = (firstSwapIndex == index)
         let isControlsVisible = (!swapMode && activeControlsCamId == cam.id)
+        let streamEnabled = isCameraStreamEnabled(cam: cam, isFeatured: isFeatured)
 
         ZStack(alignment: .topTrailing) {
-            if shouldStreamGrid, let url = cam.url(baseURL: necBaseURL, mobile: true) {
+            if streamEnabled, let url = cam.url(baseURL: necBaseURL, mobile: true) {
                 NECPanelWebView(
                     url: url,
                     reloadNonce: reloadNonce,
                     controlsVisible: isControlsVisible,
+                    isGridTile: true,
                     onControlInteraction: {
                         if activeControlsCamId == cam.id {
                             scheduleHideControls(for: cam.id)
@@ -332,12 +381,48 @@ struct LiveView: View {
                 )
                 .allowsHitTesting(!swapMode && isControlsVisible)
             } else {
-                Color.black
+                // Standby card when Mát máy mode is active (zero WebView CPU/GPU/thermal load on launch)
+                ZStack {
+                    Color(red: 0.04, green: 0.08, blue: 0.16)
+
+                    VStack(spacing: 6) {
+                        Image(systemName: "play.circle.fill")
+                            .font(.system(size: 26))
+                            .foregroundStyle(.cyan.opacity(0.88))
+                        Text("Chạm để xem")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.white.opacity(0.75))
+                    }
+
+                    VStack {
+                        HStack {
+                            Text(cam.name)
+                                .font(.caption2.bold())
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.65))
+                                .clipShape(Capsule())
+                            Spacer()
+                        }
+                        Spacer()
+                    }
+                    .padding(6)
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if shouldStreamGrid && !swapMode {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            activeGridCamId = cam.id
+                        }
+                    }
+                }
             }
 
-            // Transparent tap catcher when controls are hidden:
+            // Transparent tap catcher when controls are hidden on active stream:
             // tapping reveals all controls (speaker, expand, close) for 2 seconds without blocking ScrollView scrolling.
-            if shouldStreamGrid && !swapMode && !isControlsVisible {
+            if streamEnabled && !swapMode && !isControlsVisible {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture {
@@ -345,18 +430,53 @@ struct LiveView: View {
                     }
             }
 
-            // Expand to fullscreen button (top-right, sits cleanly next to NEC panel controls)
-            if shouldStreamGrid && isControlsVisible {
+            // Top-right action button on standby card (jump directly to fullscreen)
+            if !streamEnabled && shouldStreamGrid && !swapMode {
                 Button {
-                    hideControlsNow()
                     fullscreenCam = cam
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: isFeatured ? 11 : 9, weight: .bold))
+                        .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(.white)
-                        .padding(isFeatured ? 7 : 5)
+                        .padding(6)
                         .background(Color.black.opacity(0.55))
                         .clipShape(Circle())
+                }
+                .padding(6)
+            }
+
+            // Expand to fullscreen (and standby toggle for grid tiles in Eco Mode)
+            if streamEnabled && isControlsVisible {
+                HStack(spacing: 6) {
+                    if ecoMode && !isFeatured {
+                        Button {
+                            hideControlsNow()
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                if activeGridCamId == cam.id {
+                                    activeGridCamId = nil
+                                }
+                            }
+                        } label: {
+                            Image(systemName: "snowflake")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundStyle(.cyan)
+                                .padding(5)
+                                .background(Color.black.opacity(0.62))
+                                .clipShape(Circle())
+                        }
+                    }
+
+                    Button {
+                        hideControlsNow()
+                        fullscreenCam = cam
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: isFeatured ? 11 : 9, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(isFeatured ? 7 : 5)
+                            .background(Color.black.opacity(0.55))
+                            .clipShape(Circle())
+                    }
                 }
                 .padding(.top, 6)
                 .padding(.trailing, 38)
@@ -435,6 +555,7 @@ private struct NECFullscreenCameraView: View {
                     url: url,
                     reloadNonce: reloadNonce,
                     controlsVisible: controlsVisible,
+                    isGridTile: false,
                     onControlInteraction: {
                         if controlsVisible {
                             scheduleHide()
@@ -516,22 +637,25 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     }
 }
 
-// MARK: - Inline WKWebView matching NEC Dashboard iframe (muted by default, auto-hide overlay controls)
+// MARK: - Inline WKWebView matching NEC Dashboard iframe (muted by default, GPU-optimized without scroll-pausing or load delay)
 
 private struct NECPanelWebView: UIViewRepresentable {
     private static let sharedProcessPool = WKProcessPool()
     private static let controlTouchHandlerName = "necControlTouch"
 
-    /// Injects initial mute enforcement AND lightweight overlay control hiding (speaker, close 'x', etc.)
-    /// using incremental MutationObserver inspection to minimize CPU overhead.
-    private static func panelScriptSource(initialVisible: Bool) -> String {
+    /// Injects initial mute enforcement, control-only hiding (preserving camera name labels),
+    /// and GPU/CPU thermal optimizations (disabling CSS blur/glow/animations in grid mode).
+    private static func panelScriptSource(initialVisible: Bool, isGridTile: Bool) -> String {
         let initialVisibleJS = initialVisible ? "true" : "false"
+        let isGridTileJS = isGridTile ? "true" : "false"
         return """
         (function() {
           const STYLE_ID = 'nec-app-controls-style';
           const HIDDEN_CLASS = 'nec-app-controls-hidden';
+          const IS_GRID_TILE = \(isGridTileJS);
           const SKIP_TAGS = new Set(['HTML', 'BODY', 'HEAD', 'SCRIPT', 'STYLE', 'LINK', 'META', 'VIDEO', 'AUDIO', 'CANVAS', 'IFRAME', 'SOURCE', 'TRACK']);
           const CTRL_KEYWORD_RE = /(btn|button|mute|unmute|audio|sound|speaker|volume|close|stop|power|ctrl|control|toggle|action|fullscreen|expand|reload)/i;
+          const LABEL_KEYWORD_RE = /(name|title|label|badge|caption|status|live|clock|time|header|cam-name|cam_name|cam-title)/i;
 
           window.__necControlsVisible = \(initialVisibleJS);
 
@@ -541,7 +665,7 @@ private struct NECPanelWebView: UIViewRepresentable {
             if (!document.getElementById(STYLE_ID)) {
               const st = document.createElement('style');
               st.id = STYLE_ID;
-              st.textContent =
+              let css =
                 'html.' + HIDDEN_CLASS + ' button,' +
                 'html.' + HIDDEN_CLASS + ' [role="button"],' +
                 'html.' + HIDDEN_CLASS + ' [data-nec-ctrl="1"] {' +
@@ -554,6 +678,17 @@ private struct NECPanelWebView: UIViewRepresentable {
                 'html:not(.' + HIDDEN_CLASS + ') [data-nec-ctrl="1"] {' +
                 '  transition: opacity 0.18s ease !important;' +
                 '}';
+              if (IS_GRID_TILE) {
+                css +=
+                  '*, *::before, *::after {' +
+                  '  backdrop-filter: none !important;' +
+                  '  -webkit-backdrop-filter: none !important;' +
+                  '  animation-duration: 0.001s !important;' +
+                  '  animation-iteration-count: 1 !important;' +
+                  '}' +
+                  'video { transform: translateZ(0); }';
+              }
+              st.textContent = css;
               (document.head || root).appendChild(st);
             }
             root.classList.toggle(HIDDEN_CLASS, !window.__necControlsVisible);
@@ -588,6 +723,8 @@ private struct NECPanelWebView: UIViewRepresentable {
             el.playsInline = true;
             el.setAttribute('playsinline', '');
             el.setAttribute('webkit-playsinline', '');
+            el.disablePictureInPicture = true;
+            el.disableRemotePlayback = true;
             el.defaultMuted = true;
             el.muted = true;
             el.addEventListener('loadedmetadata', function() {
@@ -606,49 +743,29 @@ private struct NECPanelWebView: UIViewRepresentable {
             const tag = el.tagName;
             const role = (el.getAttribute && el.getAttribute('role')) || '';
             const idAndClass = ((el.id || '') + ' ' + (typeof el.className === 'string' ? el.className : '')).trim();
+            const isExplicitButton = (tag === 'BUTTON' || role === 'button');
+            const hasCtrlKeyword = CTRL_KEYWORD_RE.test(idAndClass);
+            const hasLabelKeyword = LABEL_KEYWORD_RE.test(idAndClass);
 
-            if (tag === 'BUTTON' || role === 'button' || CTRL_KEYWORD_RE.test(idAndClass)) {
+            if (hasLabelKeyword && !isExplicitButton && !hasCtrlKeyword) {
+              return;
+            }
+
+            if (isExplicitButton || hasCtrlKeyword) {
               el.dataset.necCtrl = '1';
               return;
             }
 
-            try {
-              const cs = window.getComputedStyle(el);
-              if (!cs || cs.display === 'none') return;
-              const isOverlay = (cs.position === 'fixed' || cs.position === 'absolute');
-              const isClickable = (cs.cursor === 'pointer' || typeof el.onclick === 'function' || el.hasAttribute('onclick'));
-              if (!isOverlay && !isClickable) return;
-
-              const rect = el.getBoundingClientRect();
-              const maxW = Math.max(window.innerWidth * 0.45, 140);
-              const maxH = Math.max(window.innerHeight * 0.45, 100);
-              if (rect.width > 0 && rect.height > 0 && rect.width <= maxW && rect.height <= maxH) {
-                el.dataset.necCtrl = '1';
-              }
-            } catch (_) {}
-          }
-
-          function inspectSubtree(rootNode) {
-            if (!rootNode || rootNode.nodeType !== 1) return;
-            const tag = rootNode.tagName;
-            if (tag === 'VIDEO' || tag === 'AUDIO') {
-              enforceInitialMute(rootNode);
-            } else {
-              tagControlElement(rootNode);
-            }
-            if (rootNode.querySelectorAll) {
-              rootNode.querySelectorAll('video, audio').forEach(enforceInitialMute);
-              rootNode.querySelectorAll('button, [role="button"], [onclick], div, span, a, svg').forEach(tagControlElement);
+            const hasClickHandler = (tag === 'A' || typeof el.onclick === 'function' || el.hasAttribute('onclick'));
+            if (hasClickHandler) {
+              el.dataset.necCtrl = '1';
             }
           }
 
           function fullScan() {
             ensureStyle();
-            if (document.body) {
-              inspectSubtree(document.body);
-            } else {
-              document.querySelectorAll('video, audio').forEach(enforceInitialMute);
-            }
+            document.querySelectorAll('video, audio').forEach(enforceInitialMute);
+            document.querySelectorAll('button, [role="button"], [onclick], a').forEach(tagControlElement);
           }
 
           document.addEventListener('pointerdown', function() {
@@ -660,23 +777,41 @@ private struct NECPanelWebView: UIViewRepresentable {
           }, true);
 
           ensureStyle();
+
+          let scanTimer = null;
           const mo = new MutationObserver(function(mutations) {
             for (let i = 0; i < mutations.length; i++) {
               const added = mutations[i].addedNodes;
               for (let j = 0; j < added.length; j++) {
-                if (added[j].nodeType === 1) {
-                  inspectSubtree(added[j]);
+                const n = added[j];
+                if (n.nodeType === 1) {
+                  if (n.tagName === 'VIDEO' || n.tagName === 'AUDIO') {
+                    enforceInitialMute(n);
+                  } else if (n.querySelector && n.querySelector('video, audio')) {
+                    n.querySelectorAll('video, audio').forEach(enforceInitialMute);
+                  }
                 }
               }
             }
+            if (!scanTimer) {
+              scanTimer = setTimeout(function() {
+                scanTimer = null;
+                fullScan();
+              }, 400);
+            }
           });
+
           if (document.documentElement) {
             mo.observe(document.documentElement, { childList: true, subtree: true });
           }
+
           document.addEventListener('DOMContentLoaded', fullScan);
           window.addEventListener('load', function() {
             fullScan();
             applyVisibility(window.__necControlsVisible);
+            setTimeout(function() {
+              try { mo.disconnect(); } catch (_) {}
+            }, 4000);
           });
           setTimeout(fullScan, 350);
           fullScan();
@@ -692,6 +827,7 @@ private struct NECPanelWebView: UIViewRepresentable {
     let url: URL
     let reloadNonce: Int
     let controlsVisible: Bool
+    let isGridTile: Bool
     let onControlInteraction: () -> Void
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
@@ -722,7 +858,7 @@ private struct NECPanelWebView: UIViewRepresentable {
 
         let contentController = WKUserContentController()
         let script = WKUserScript(
-            source: Self.panelScriptSource(initialVisible: controlsVisible),
+            source: Self.panelScriptSource(initialVisible: controlsVisible, isGridTile: isGridTile),
             injectionTime: .atDocumentStart,
             forMainFrameOnly: false
         )
@@ -738,11 +874,12 @@ private struct NECPanelWebView: UIViewRepresentable {
         config.allowsInlineMediaPlayback = true
         // Allow muted video autoplay without user gesture, while keeping audio muted until user taps 🔇
         config.mediaTypesRequiringUserActionForPlayback = .audio
-        config.allowsPictureInPictureMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = !isGridTile
+        config.allowsAirPlayForMediaPlayback = !isGridTile
 
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
-        webView.isOpaque = false
+        webView.isOpaque = true
         webView.backgroundColor = .black
         webView.scrollView.backgroundColor = .black
         webView.scrollView.isScrollEnabled = false
@@ -758,8 +895,7 @@ private struct NECPanelWebView: UIViewRepresentable {
             context.coordinator.lastURL = url
             context.coordinator.lastNonce = reloadNonce
             context.coordinator.lastControlsVisible = controlsVisible
-            var req = URLRequest(url: url)
-            req.cachePolicy = .reloadIgnoringLocalCacheData
+            let req = URLRequest(url: url, cachePolicy: .useProtocolCachePolicy)
             webView.load(req)
             return
         }
