@@ -3,10 +3,13 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject var driveService: GoogleDriveService
     @EnvironmentObject var engine: DrivePlaybackEngine
+    @EnvironmentObject var haService: HALiveService
 
     @State private var apiKeyInput: String = ""
     @State private var accessTokenInput: String = ""
     @State private var clientSecretInput: String = ""
+    @State private var haTokenInput: String = ""
+    @State private var isTestingHA = false
     @State private var cacheSizeText: String = "0 MB"
     @State private var alertMessage: String? = nil
     @State private var isTesting = false
@@ -25,6 +28,33 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section("Xem trực tiếp qua 4G (Home Assistant)") {
+                    TextField("Địa chỉ Home Assistant", text: $driveService.config.haBaseURL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .keyboardType(.URL)
+
+                    SecureField("Long-Lived Access Token của HA", text: $haTokenInput)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .onChange(of: haTokenInput) { haService.accessToken = $0 }
+
+                    Button {
+                        Task { await testHAConnection() }
+                    } label: {
+                        HStack {
+                            Label("Kiểm tra kết nối Home Assistant", systemImage: "dot.radiowaves.left.and.right")
+                            Spacer()
+                            if isTestingHA { ProgressView() }
+                        }
+                    }
+                    .disabled(isTestingHA)
+
+                    Text("Vào Home Assistant → Hồ sơ (góc dưới trái) → Bảo mật → Mã truy cập dài hạn → Tạo mã, rồi dán vào đây để xem trực tiếp qua 4G và Wi-Fi.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
                 Section("Thư mục gốc Google Drive (Camera-NEC)") {
                     TextField("Dán link thư mục Camera-NEC hoặc Folder ID", text: $driveService.config.rootFolderInput)
                         .textInputAutocapitalization(.never)
@@ -192,6 +222,7 @@ struct SettingsView: View {
                 apiKeyInput = driveService.apiKey
                 accessTokenInput = driveService.manualAccessToken
                 clientSecretInput = driveService.oauthClientSecret
+                haTokenInput = haService.accessToken
                 Task { await refreshCacheSize() }
             }
             .alert("DriveCam", isPresented: Binding(
@@ -219,6 +250,18 @@ struct SettingsView: View {
             } else {
                 alertMessage = "Không có thư mục ngày nào cũ hơn \(days) ngày."
             }
+        } catch {
+            alertMessage = error.localizedDescription
+        }
+    }
+
+    private func testHAConnection() async {
+        isTestingHA = true
+        defer { isTestingHA = false }
+        do {
+            let cams = try await haService.loadCameras(baseURL: driveService.config.haBaseURL)
+            let names = cams.map(\.friendlyName).joined(separator: ", ")
+            alertMessage = "Kết nối Home Assistant thành công! Tìm thấy \(cams.count) camera: \(names)"
         } catch {
             alertMessage = error.localizedDescription
         }

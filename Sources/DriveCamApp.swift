@@ -5,6 +5,7 @@ import SwiftUI
 struct DriveCamApp: App {
     @StateObject private var driveService = GoogleDriveService()
     @StateObject private var engine = DrivePlaybackEngine()
+    @StateObject private var haService = HALiveService()
 
     init() {
         configureAudioSession()
@@ -15,6 +16,7 @@ struct DriveCamApp: App {
             MainTabView()
                 .environmentObject(driveService)
                 .environmentObject(engine)
+                .environmentObject(haService)
                 .preferredColorScheme(.dark)
                 .onAppear {
                     engine.bind(service: driveService)
