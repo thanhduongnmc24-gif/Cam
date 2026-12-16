@@ -36,11 +36,14 @@ struct LiveView: View {
     @Environment(\.scenePhase) private var scenePhase
     let onOpenSettings: () -> Void
 
+    @AppStorage("nec_all_large_mode") private var allLargeMode: Bool = false
     @State private var swapMode: Bool = false
     @State private var firstSwapIndex: Int? = nil
     @State private var fullscreenCam: NECCameraPanelItem? = nil
     @State private var reloadNonce: Int = 0
     @State private var isViewActive: Bool = true
+    @State private var revealedCardIds: Set<String> = []
+    @State private var cardHideTasks: [String: Task<Void, Never>] = [:]
 
     private var necBaseURL: String {
         let raw = driveService.config.necCameraBaseURL.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -91,21 +94,28 @@ struct LiveView: View {
                             .padding(.horizontal, 6)
                         }
 
-                        // Slot 0 & Slot 1: 2 Large Full-Width Top Cameras (exact NEC Mobile cam_slot_mobile_top)
-                        ForEach(Array(orderedCameras.prefix(2).enumerated()), id: \.element.id) { idx, cam in
-                            necCameraCard(cam: cam, index: idx, isFeatured: true)
-                        }
+                        if allLargeMode {
+                            // All cameras full-width (same size as top 2 featured cameras)
+                            ForEach(Array(orderedCameras.enumerated()), id: \.element.id) { idx, cam in
+                                necCameraCard(cam: cam, index: idx, isFeatured: true)
+                            }
+                        } else {
+                            // Slot 0 & Slot 1: 2 Large Full-Width Top Cameras (exact NEC Mobile cam_slot_mobile_top)
+                            ForEach(Array(orderedCameras.prefix(2).enumerated()), id: \.element.id) { idx, cam in
+                                necCameraCard(cam: cam, index: idx, isFeatured: true)
+                            }
 
-                        // Slot 2..8: 2-Column Grid (exact NEC Mobile cam_slot_mobile_grid)
-                        LazyVGrid(
-                            columns: [
-                                GridItem(.flexible(), spacing: 4),
-                                GridItem(.flexible(), spacing: 4)
-                            ],
-                            spacing: 4
-                        ) {
-                            ForEach(Array(orderedCameras.dropFirst(2).enumerated()), id: \.element.id) { offset, cam in
-                                necCameraCard(cam: cam, index: offset + 2, isFeatured: false)
+                            // Slot 2..8: 2-Column Grid (exact NEC Mobile cam_slot_mobile_grid)
+                            LazyVGrid(
+                                columns: [
+                                    GridItem(.flexible(), spacing: 4),
+                                    GridItem(.flexible(), spacing: 4)
+                                ],
+                                spacing: 4
+                            ) {
+                                ForEach(Array(orderedCameras.dropFirst(2).enumerated()), id: \.element.id) { offset, cam in
+                                    necCameraCard(cam: cam, index: offset + 2, isFeatured: false)
+                                }
                             }
                         }
                     }
@@ -133,7 +143,16 @@ struct LiveView: View {
                     }
                 }
 
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            allLargeMode.toggle()
+                        }
+                    } label: {
+                        Image(systemName: allLargeMode ? "square.grid.2x2" : "rectangle.stack")
+                            .foregroundStyle(allLargeMode ? Color.yellow : Color.cyan)
+                    }
+
                     Button {
                         reloadNonce &+= 1
                     } label: {
@@ -247,6 +266,7 @@ struct LiveView: View {
     @ViewBuilder
     private func necCameraCard(cam: NECCameraPanelItem, index: Int, isFeatured: Bool) -> some View {
         let isSwapSelected = (firstSwapIndex == index)
+        let isControlsVisible = revealedCardIds.contains(cam.id)
         ZStack(alignment: .topTrailing) {
             if isViewActive, let url = cam.url(baseURL: necBaseURL, mobile: true) {
                 NECPanelWebView(url: url, reloadNonce: reloadNonce)
@@ -255,20 +275,24 @@ struct LiveView: View {
                 Color.black
             }
 
-            // Expand to fullscreen button (top-right, sits cleanly next to NEC panel controls)
+            // Expand to fullscreen button (hidden by default; revealed on tap for 2s)
             if !swapMode {
                 Button {
+                    revealCardControls(camId: cam.id)
                     fullscreenCam = cam
                 } label: {
                     Image(systemName: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: isFeatured ? 11 : 9, weight: .bold))
                         .foregroundStyle(.white)
                         .padding(isFeatured ? 7 : 5)
-                        .background(Color.black.opacity(0.55))
+                        .background(Color.black.opacity(0.60))
                         .clipShape(Circle())
                 }
                 .padding(.top, 6)
                 .padding(.trailing, 38)
+                .opacity(isControlsVisible ? 1 : 0)
+                .allowsHitTesting(isControlsVisible)
+                .animation(.easeInOut(duration: 0.2), value: isControlsVisible)
             }
 
             // Swap overlay when "Đổi vị trí" is active
@@ -306,6 +330,26 @@ struct LiveView: View {
                     lineWidth: isSwapSelected ? 2.5 : 1
                 )
         )
+        .simultaneousGesture(
+            TapGesture().onEnded {
+                if !swapMode {
+                    revealCardControls(camId: cam.id)
+                }
+            }
+        )
+    }
+
+    private func revealCardControls(camId: String) {
+        revealedCardIds.insert(camId)
+        cardHideTasks[camId]?.cancel()
+        cardHideTasks[camId] = Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                revealedCardIds.remove(camId)
+                cardHideTasks[camId] = nil
+            }
+        }
     }
 
     private func handleSwapTap(index: Int) {
@@ -324,14 +368,31 @@ struct LiveView: View {
     // MARK: - Fullscreen Modal
 
     private func necFullscreenModal(cam: NECCameraPanelItem) -> some View {
+        NECFullscreenModalView(
+            url: cam.url(baseURL: necBaseURL, mobile: true),
+            reloadNonce: reloadNonce,
+            onClose: { fullscreenCam = nil }
+        )
+    }
+}
+
+private struct NECFullscreenModalView: View {
+    let url: URL?
+    let reloadNonce: Int
+    let onClose: () -> Void
+
+    @State private var showControls: Bool = false
+    @State private var hideTask: Task<Void, Never>? = nil
+
+    var body: some View {
         ZStack(alignment: .topTrailing) {
             Color.black.ignoresSafeArea()
-            if let url = cam.url(baseURL: necBaseURL, mobile: true) {
+            if let url {
                 NECPanelWebView(url: url, reloadNonce: reloadNonce)
                     .ignoresSafeArea()
             }
             Button {
-                fullscreenCam = nil
+                onClose()
             } label: {
                 Image(systemName: "xmark")
                     .font(.headline.bold())
@@ -341,6 +402,29 @@ struct LiveView: View {
                     .clipShape(Circle())
             }
             .padding()
+            .opacity(showControls ? 1 : 0)
+            .allowsHitTesting(showControls)
+            .animation(.easeInOut(duration: 0.2), value: showControls)
+        }
+        .simultaneousGesture(
+            TapGesture().onEnded {
+                revealTemporarily()
+            }
+        )
+        .onDisappear {
+            hideTask?.cancel()
+        }
+    }
+
+    private func revealTemporarily() {
+        showControls = true
+        hideTask?.cancel()
+        hideTask = Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                showControls = false
+            }
         }
     }
 }
@@ -354,6 +438,20 @@ private struct NECPanelWebView: UIViewRepresentable {
     /// so iOS never pauses other playing cameras when a new camera opens.
     private static let defaultMuteScriptSource = """
     (function() {
+      function updatePlayingState() {
+        if (!document.body) return;
+        const vids = Array.from(document.querySelectorAll('video'));
+        if (vids.length > 0) {
+          const isPlaying = vids.some(function(v) { return !v.paused && v.readyState >= 2; });
+          document.body.classList.toggle('nec-playing', isPlaying);
+          try {
+            if (window.parent && window.parent !== window) {
+              window.parent.postMessage({ type: 'nec-playing-state', playing: isPlaying }, '*');
+            }
+          } catch (e) {}
+        }
+      }
+
       function enforceInitialMute(el) {
         if (!el || el.dataset.necMuteWired) return;
         el.dataset.necMuteWired = '1';
@@ -368,11 +466,90 @@ private struct NECPanelWebView: UIViewRepresentable {
             el.muted = true;
           }
         }, { once: true });
+        ['playing', 'play', 'pause', 'ended', 'emptied'].forEach(function(ev) {
+          el.addEventListener(ev, updatePlayingState);
+        });
       }
 
       function scan() {
         document.querySelectorAll('video, audio').forEach(enforceInitialMute);
+        updatePlayingState();
       }
+
+      // Only hide speaker/close/control buttons AFTER video is playing so 1st tap ALWAYS opens camera immediately!
+      const style = document.createElement('style');
+      style.textContent = `
+        body.nec-playing:not(.nec-controls-visible) button,
+        body.nec-playing:not(.nec-controls-visible) [role="button"],
+        body.nec-playing:not(.nec-controls-visible) a,
+        body.nec-playing:not(.nec-controls-visible) .btn,
+        body.nec-playing:not(.nec-controls-visible) .mute-btn,
+        body.nec-playing:not(.nec-controls-visible) .audio-btn,
+        body.nec-playing:not(.nec-controls-visible) .controls,
+        body.nec-playing:not(.nec-controls-visible) [class*="btn"],
+        body.nec-playing:not(.nec-controls-visible) [class*="icon"],
+        body.nec-playing:not(.nec-controls-visible) [class*="ctrl"],
+        body.nec-playing:not(.nec-controls-visible) [class*="control"],
+        body.nec-playing:not(.nec-controls-visible) [class*="mute"],
+        body.nec-playing:not(.nec-controls-visible) [class*="audio"],
+        body.nec-playing:not(.nec-controls-visible) [class*="sound"],
+        body.nec-playing:not(.nec-controls-visible) [class*="close"],
+        body.nec-playing:not(.nec-controls-visible) [class*="stop"] {
+          opacity: 0 !important;
+          transition: opacity 0.2s ease !important;
+        }
+        body.nec-playing.nec-controls-visible button,
+        body.nec-playing.nec-controls-visible [role="button"],
+        body.nec-playing.nec-controls-visible a,
+        body.nec-playing.nec-controls-visible .btn,
+        body.nec-playing.nec-controls-visible .mute-btn,
+        body.nec-playing.nec-controls-visible .audio-btn,
+        body.nec-playing.nec-controls-visible .controls,
+        body.nec-playing.nec-controls-visible [class*="btn"],
+        body.nec-playing.nec-controls-visible [class*="icon"],
+        body.nec-playing.nec-controls-visible [class*="ctrl"],
+        body.nec-playing.nec-controls-visible [class*="control"],
+        body.nec-playing.nec-controls-visible [class*="mute"],
+        body.nec-playing.nec-controls-visible [class*="audio"],
+        body.nec-playing.nec-controls-visible [class*="sound"],
+        body.nec-playing.nec-controls-visible [class*="close"],
+        body.nec-playing.nec-controls-visible [class*="stop"] {
+          opacity: 1 !important;
+          transition: opacity 0.2s ease !important;
+        }
+      `;
+      (document.head || document.documentElement).appendChild(style);
+
+      let hideTimer = null;
+      function revealPanelControls(fromMessage) {
+        if (!document.body) return;
+        document.body.classList.add('nec-controls-visible');
+        if (hideTimer) clearTimeout(hideTimer);
+        hideTimer = setTimeout(function() {
+          if (document.body) document.body.classList.remove('nec-controls-visible');
+        }, 2000);
+        if (!fromMessage) {
+          try {
+            if (window.parent && window.parent !== window) {
+              window.parent.postMessage({ type: 'nec-reveal-controls' }, '*');
+            }
+          } catch (e) {}
+        }
+      }
+      ['pointerdown', 'touchstart', 'click'].forEach(function(evt) {
+        document.addEventListener(evt, function() { revealPanelControls(false); }, { capture: true, passive: true });
+      });
+      window.addEventListener('message', function(ev) {
+        if (!ev || !ev.data || !document.body) return;
+        if (ev.data.type === 'nec-playing-state') {
+          document.body.classList.toggle('nec-playing', Boolean(ev.data.playing));
+        } else if (ev.data.type === 'nec-reveal-controls') {
+          revealPanelControls(true);
+        }
+      });
+
+      // Notify parent/nested frames so speaker/close buttons in top panel also hide/reveal together
+      setInterval(updatePlayingState, 1000);
 
       const mo = new MutationObserver(scan);
       if (document.documentElement) {

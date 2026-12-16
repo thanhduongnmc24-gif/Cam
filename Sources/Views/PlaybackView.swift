@@ -658,7 +658,8 @@ final class AVPlayerContainerUIView: UIView {
 private struct FullscreenPlaybackView: View {
     @Environment(\.dismiss) private var dismiss
     @ObservedObject var engine: DrivePlaybackEngine
-    @State private var showOverlay = true
+    @State private var showOverlay = false
+    @State private var hideTask: Task<Void, Never>? = nil
     @State private var scale: CGFloat = 1.0
     @State private var lastScale: CGFloat = 1.0
 
@@ -686,7 +687,7 @@ private struct FullscreenPlaybackView: View {
                     }
             )
             .onTapGesture {
-                withAnimation(.easeInOut(duration: 0.2)) { showOverlay.toggle() }
+                revealOverlayTemporarily()
             }
 
             if showOverlay {
@@ -711,7 +712,10 @@ private struct FullscreenPlaybackView: View {
                             .foregroundStyle(.white)
                         }
                         Spacer()
-                        Button { engine.toggleMute() } label: {
+                        Button {
+                            engine.toggleMute()
+                            revealOverlayTemporarily()
+                        } label: {
                             Image(systemName: engine.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill")
                                 .font(.headline)
                                 .padding(10)
@@ -725,15 +729,18 @@ private struct FullscreenPlaybackView: View {
                     Spacer()
 
                     HStack(spacing: 24) {
-                        Button { engine.playPreviousClip() } label: { Image(systemName: "backward.end.fill") }
-                        Button { engine.skip(seconds: -15) } label: { Image(systemName: "gobackward.15") }
-                        Button { engine.togglePlayPause() } label: {
+                        Button { engine.playPreviousClip(); revealOverlayTemporarily() } label: { Image(systemName: "backward.end.fill") }
+                        Button { engine.skip(seconds: -15); revealOverlayTemporarily() } label: { Image(systemName: "gobackward.15") }
+                        Button {
+                            engine.togglePlayPause()
+                            revealOverlayTemporarily()
+                        } label: {
                             Image(systemName: engine.isPlaying ? "pause.circle.fill" : "play.circle.fill")
                                 .font(.system(size: 40))
                                 .foregroundStyle(.cyan)
                         }
-                        Button { engine.skip(seconds: 15) } label: { Image(systemName: "goforward.15") }
-                        Button { engine.playNextClip() } label: { Image(systemName: "forward.end.fill") }
+                        Button { engine.skip(seconds: 15); revealOverlayTemporarily() } label: { Image(systemName: "goforward.15") }
+                        Button { engine.playNextClip(); revealOverlayTemporarily() } label: { Image(systemName: "forward.end.fill") }
                     }
                     .font(.title3)
                     .foregroundStyle(.white)
@@ -742,8 +749,24 @@ private struct FullscreenPlaybackView: View {
                     .clipShape(Capsule())
                     .padding(.bottom, 24)
                 }
+                .transition(.opacity)
             }
         }
         .statusBarHidden(!showOverlay)
+        .onDisappear {
+            hideTask?.cancel()
+        }
+    }
+
+    private func revealOverlayTemporarily() {
+        withAnimation(.easeInOut(duration: 0.2)) { showOverlay = true }
+        hideTask?.cancel()
+        hideTask = Task {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeInOut(duration: 0.2)) { showOverlay = false }
+            }
+        }
     }
 }
