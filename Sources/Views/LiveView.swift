@@ -13,7 +13,7 @@ struct NECCameraPanelItem: Identifiable, Hashable {
             base = "https://" + base
         }
         let sep = path.contains("?") ? "&" : "?"
-        let full = "\(base)\(path)\(sep)mobile=\(mobile ? "1" : "0")&v=6.11.25"
+        let full = "\(base)\(path)\(sep)mobile=\(mobile ? "1" : "0")&v=6.11.27"
         return URL(string: full)
     }
 
@@ -275,7 +275,7 @@ struct LiveView: View {
                 Color.black
             }
 
-            // Expand to fullscreen button (hidden by default; revealed on tap for 2s)
+            // Expand to fullscreen button (hidden by default; revealed on tap for 3s)
             if !swapMode {
                 Button {
                     revealCardControls(camId: cam.id)
@@ -343,7 +343,7 @@ struct LiveView: View {
         revealedCardIds.insert(camId)
         cardHideTasks[camId]?.cancel()
         cardHideTasks[camId] = Task {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 revealedCardIds.remove(camId)
@@ -463,7 +463,7 @@ private struct NECFullscreenModalView: View {
         showControls = true
         hideTask?.cancel()
         hideTask = Task {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
             guard !Task.isCancelled else { return }
             await MainActor.run {
                 showControls = false
@@ -490,6 +490,11 @@ private struct NECPanelWebView: UIViewRepresentable {
           try {
             if (window.parent && window.parent !== window) {
               window.parent.postMessage({ type: 'nec-playing-state', playing: isPlaying }, '*');
+            }
+          } catch (e) {}
+          try {
+            if (window.top && window.top !== window && window.top !== window.parent) {
+              window.top.postMessage({ type: 'nec-playing-state', playing: isPlaying }, '*');
             }
           } catch (e) {}
         }
@@ -539,7 +544,8 @@ private struct NECPanelWebView: UIViewRepresentable {
         body.nec-playing:not(.nec-controls-visible) [class*="close"],
         body.nec-playing:not(.nec-controls-visible) [class*="stop"] {
           opacity: 0 !important;
-          transition: opacity 0.2s ease !important;
+          pointer-events: none !important;
+          transition: opacity 0.22s ease !important;
         }
         body.nec-playing.nec-controls-visible button,
         body.nec-playing.nec-controls-visible [role="button"],
@@ -558,36 +564,61 @@ private struct NECPanelWebView: UIViewRepresentable {
         body.nec-playing.nec-controls-visible [class*="close"],
         body.nec-playing.nec-controls-visible [class*="stop"] {
           opacity: 1 !important;
-          transition: opacity 0.2s ease !important;
+          pointer-events: auto !important;
+          transition: opacity 0.22s ease !important;
         }
       `;
       (document.head || document.documentElement).appendChild(style);
 
       let hideTimer = null;
+      function hidePanelControls() {
+        if (hideTimer) { clearTimeout(hideTimer); hideTimer = null; }
+        if (document.body) document.body.classList.remove('nec-controls-visible');
+      }
       function revealPanelControls(fromMessage) {
         if (!document.body) return;
         document.body.classList.add('nec-controls-visible');
         if (hideTimer) clearTimeout(hideTimer);
-        hideTimer = setTimeout(function() {
-          if (document.body) document.body.classList.remove('nec-controls-visible');
-        }, 2000);
+        hideTimer = setTimeout(hidePanelControls, 3000);
         if (!fromMessage) {
           try {
             if (window.parent && window.parent !== window) {
               window.parent.postMessage({ type: 'nec-reveal-controls' }, '*');
             }
           } catch (e) {}
+          try {
+            if (window.top && window.top !== window && window.top !== window.parent) {
+              window.top.postMessage({ type: 'nec-reveal-controls' }, '*');
+            }
+          } catch (e) {}
         }
       }
       ['pointerdown', 'touchstart', 'click'].forEach(function(evt) {
-        document.addEventListener(evt, function() { revealPanelControls(false); }, { capture: true, passive: true });
+        document.addEventListener(evt, function(e) {
+          if (e && e.target && e.target.closest && e.target.closest('#open')) return;
+          revealPanelControls(false);
+        }, { capture: true, passive: true });
       });
       window.addEventListener('message', function(ev) {
         if (!ev || !ev.data || !document.body) return;
         if (ev.data.type === 'nec-playing-state') {
-          document.body.classList.toggle('nec-playing', Boolean(ev.data.playing));
-        } else if (ev.data.type === 'nec-reveal-controls') {
+          const playing = Boolean(ev.data.playing);
+          document.body.classList.toggle('nec-playing', playing);
+          if (!playing) hidePanelControls();
+          try {
+            if (window.parent && window.parent !== window) {
+              window.parent.postMessage({ type: 'nec-playing-state', playing: playing }, '*');
+            }
+          } catch (e) {}
+        } else if (ev.data.type === 'nec-reveal-controls' || ev.data.type === 'nec-ui-show') {
           revealPanelControls(true);
+          try {
+            if (window.parent && window.parent !== window) {
+              window.parent.postMessage({ type: 'nec-reveal-controls' }, '*');
+            }
+          } catch (e) {}
+        } else if (ev.data.type === 'nec-ui-hide') {
+          hidePanelControls();
         }
       });
 

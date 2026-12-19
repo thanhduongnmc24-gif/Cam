@@ -460,6 +460,18 @@ private struct MultiCamTileView: View {
     let onRemove: () -> Void
 
     @StateObject private var tilePlayer = MultiCamTilePlayer()
+    @State private var showOverlayControls: Bool = false
+    @State private var hideTask: Task<Void, Never>? = nil
+
+    private func revealControls() {
+        showOverlayControls = true
+        hideTask?.cancel()
+        hideTask = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            guard !Task.isCancelled else { return }
+            showOverlayControls = false
+        }
+    }
 
     var body: some View {
         ZStack {
@@ -470,6 +482,13 @@ private struct MultiCamTileView: View {
             } else {
                 AVPlayerSurfaceView(player: tilePlayer.avPlayer)
             }
+
+            // Tap video area to reveal close/speaker/expand controls for 3 seconds
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    revealControls()
+                }
 
             if tilePlayer.isLoading {
                 ProgressView().tint(.white)
@@ -504,7 +523,10 @@ private struct MultiCamTileView: View {
                             .clipShape(Capsule())
                     }
                     if canRemove {
-                        Button(action: onRemove) {
+                        Button {
+                            revealControls()
+                            onRemove()
+                        } label: {
                             Image(systemName: "xmark")
                                 .font(.system(size: 9, weight: .bold))
                                 .foregroundStyle(.white.opacity(0.9))
@@ -512,6 +534,8 @@ private struct MultiCamTileView: View {
                                 .background(Color.black.opacity(0.7))
                                 .clipShape(Circle())
                         }
+                        .opacity(showOverlayControls ? 1 : 0)
+                        .allowsHitTesting(showOverlayControls)
                     }
                 }
                 .padding(5)
@@ -519,7 +543,10 @@ private struct MultiCamTileView: View {
                 Spacer()
 
                 HStack {
-                    Button(action: onToggleAudio) {
+                    Button {
+                        revealControls()
+                        onToggleAudio()
+                    } label: {
                         Image(systemName: isAudioActive ? "speaker.wave.2.fill" : "speaker.slash.fill")
                             .font(.caption2)
                             .foregroundStyle(isAudioActive ? .cyan : .white.opacity(0.8))
@@ -527,6 +554,8 @@ private struct MultiCamTileView: View {
                             .background(Color.black.opacity(0.65))
                             .clipShape(Circle())
                     }
+                    .opacity(showOverlayControls ? 1 : 0)
+                    .allowsHitTesting(showOverlayControls)
                     Spacer()
                     if tilePlayer.currentClip == nil && !tilePlayer.isLoading {
                         Text(tilePlayer.statusText)
@@ -534,7 +563,10 @@ private struct MultiCamTileView: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button(action: onTapExpand) {
+                    Button {
+                        revealControls()
+                        onTapExpand()
+                    } label: {
                         Image(systemName: "arrow.up.left.and.arrow.down.right")
                             .font(.caption2)
                             .foregroundStyle(.white)
@@ -542,9 +574,12 @@ private struct MultiCamTileView: View {
                             .background(Color.black.opacity(0.65))
                             .clipShape(Circle())
                     }
+                    .opacity(showOverlayControls ? 1 : 0)
+                    .allowsHitTesting(showOverlayControls)
                 }
                 .padding(5)
             }
+            .animation(.easeInOut(duration: 0.22), value: showOverlayControls)
         }
         .aspectRatio(16 / 9, contentMode: .fit)
         .clipShape(RoundedRectangle(cornerRadius: 10))
@@ -557,6 +592,7 @@ private struct MultiCamTileView: View {
             await tilePlayer.load(camera: camera, dayName: dayName, hour: hour, targetMinute: minute, service: driveService)
         }
         .onDisappear {
+            hideTask?.cancel()
             tilePlayer.stop()
         }
         .onChange(of: isAudioActive) { active in

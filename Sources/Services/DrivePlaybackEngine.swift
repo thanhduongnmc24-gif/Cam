@@ -25,7 +25,7 @@ final class DrivePlaybackEngine: ObservableObject {
     @Published var durationSeconds: Double = 60
     @Published var isPlaying: Bool = false
     @Published var isBuffering: Bool = false
-    @Published var isMuted: Bool = false
+    @Published var isMuted: Bool = true
     @Published var playbackRate: Float = 1.0
     @Published var isPlayingFromCache: Bool = false
     @Published var nextClipReady: Bool = false
